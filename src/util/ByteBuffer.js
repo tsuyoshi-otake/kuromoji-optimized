@@ -32,16 +32,6 @@ var stringToUtf8Bytes = function (str) {
 };
 
 /**
- * Convert UTF-8 ArrayBuffer to String (UTF-16)
- *
- * @param {Array} bytes UTF-8 byte sequence to convert
- * @return {String} String encoded by UTF-16
- */
-var utf8BytesToString = function (bytes) {
-    return decoder.decode(new Uint8Array(bytes));
-};
-
-/**
  * Utilities to manipulate byte sequence
  * @param {(number|Uint8Array)} arg Initial size of this buffer (number), or buffer to set (Uint8Array)
  * @constructor
@@ -79,8 +69,9 @@ ByteBuffer.prototype.reallocate = function () {
 };
 
 ByteBuffer.prototype.shrink = function () {
-    this.buffer = this.buffer.subarray(0, this.position);
-    this._dataView = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength);
+    // Not subarray(), which leaves unused area behind and it gets into dictionary files
+    this.buffer = this.buffer.slice(0, this.position);
+    this._dataView = new DataView(this.buffer.buffer);
     return this.buffer;
 };
 
