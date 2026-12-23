@@ -19,7 +19,6 @@
 
 var InvokeDefinitionMap = require("./InvokeDefinitionMap");
 var CharacterClass = require("./CharacterClass");
-var SurrogateAwareString = require("../util/SurrogateAwareString");
 
 var DEFAULT_CATEGORY = "DEFAULT";
 
@@ -188,8 +187,8 @@ CharacterDefinition.prototype.lookup = function (ch) {
     var class_id;
 
     var code = ch.charCodeAt(0);
-    if (SurrogateAwareString.isSurrogatePair(ch)) {
-        // Surrogate pair character codes can not be defined by char.def, so set DEFAULT category
+    if (code >= 0xD800 && code <= 0xDFFF) {
+        // Characters out of BMP can not be defined by char.def, so set DEFAULT category
         class_id = this.invoke_definition_map.lookup(DEFAULT_CATEGORY);
     } else if (code < this.character_category_map.length) {
         class_id = this.character_category_map[code];  // Read as integer value

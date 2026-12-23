@@ -17,10 +17,7 @@
 
 "use strict";
 
-var ViterbiNode = require("../viterbi/ViterbiNode");
-var NODE_TYPE = ViterbiNode.NODE_TYPE;
-
-// Reverse mapping for backward compatibility
+// Names of NODE_TYPE in ViterbiNode.js
 var TYPE_NAMES = ["BOS", "EOS", "KNOWN", "UNKNOWN"];
 
 /**

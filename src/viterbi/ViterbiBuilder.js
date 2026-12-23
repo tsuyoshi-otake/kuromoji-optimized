@@ -15,75 +15,28 @@
  * limitations under the License.
  */
 
+
 "use strict";
 
 var ViterbiNode = require("./ViterbiNode");
 var NODE_TYPE = ViterbiNode.NODE_TYPE;
 var ViterbiLattice = require("./ViterbiLattice");
+var PrefixMatcher = require("../dict/PrefixMatcher");
 var SurrogateAwareString = require("../util/SurrogateAwareString");
 
-// TextEncoder for fast UTF-8 conversion
-var encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
-
 /**
- * ViterbiBuilder builds word lattice (ViterbiLattice)
+ * ViterbiBuilder builds word lattice (ViterbiLattice), which holds all candidates as objects.
+ * Tokenizer#tokenize uses ViterbiDecoder instead.
  * @param {DynamicDictionaries} dic dictionary
+ * @param {PrefixMatcher} [matcher] PrefixMatcher to share, if it already exists
  * @constructor
  */
-function ViterbiBuilder(dic) {
-    this.trie = dic.trie;
-    this.token_info_dictionary = dic.token_info_dictionary;
+function ViterbiBuilder(dic, matcher) {
+    this.matcher = matcher || new PrefixMatcher(dic.trie);
     this.unknown_dictionary = dic.unknown_dictionary;
-
-    // Cache trie internal arrays for direct access
-    this.baseArray = dic.trie.bc.getBaseBuffer();
-    this.checkArray = dic.trie.bc.getCheckBuffer();
-
-    // Pre-allocate result array for commonPrefixSearch
-    this._searchResults = new Array(64);
-    for (var i = 0; i < 64; i++) {
-        this._searchResults[i] = { v: 0, len: 0 };
-    }
+    this.known_index = dic.token_info_dictionary.getWordIndex();
+    this.unknown_index = dic.unknown_dictionary.getWordIndex();
 }
-
-/**
- * Inline commonPrefixSearch with pre-computed UTF-8 bytes
- * @param {Uint8Array} bytes Pre-computed UTF-8 bytes
- * @param {number} startOffset Byte offset to start
- * @param {number} endOffset End of bytes
- * @returns {number} Number of matches
- */
-ViterbiBuilder.prototype._commonPrefixSearch = function(bytes, startOffset, endOffset) {
-    var baseArray = this.baseArray;
-    var checkArray = this.checkArray;
-    var results = this._searchResults;
-    var resultCount = 0;
-    var parent = 0; // ROOT_ID
-
-    for (var i = startOffset; i < endOffset; i++) {
-        var code = bytes[i];
-
-        // Inline traverse
-        var child = baseArray[parent] + code;
-        if (checkArray[child] !== parent) {
-            break;
-        }
-        parent = child;
-
-        // Check for terminal node
-        var termChild = baseArray[child];  // + TERM_CODE (0)
-        if (checkArray[termChild] === child) {
-            var base = baseArray[termChild];
-            if (base <= 0) {
-                results[resultCount].v = -base - 1;
-                results[resultCount].len = i - startOffset + 1;
-                resultCount++;
-            }
-        }
-    }
-
-    return resultCount;
-};
 
 /**
  * Build word lattice
@@ -93,81 +46,35 @@ ViterbiBuilder.prototype._commonPrefixSearch = function(bytes, startOffset, endO
 ViterbiBuilder.prototype.build = function (sentence_str) {
     var lattice = new ViterbiLattice();
     var sentence = new SurrogateAwareString(sentence_str);
+    var matcher = this.matcher;
 
-    var trie_id, left_id, right_id, word_cost;
-    var token_info_dictionary = this.token_info_dictionary;
-    var unknown_dictionary = this.unknown_dictionary;
-    var dictionary = token_info_dictionary.dictionary;
-    var target_map = token_info_dictionary.target_map;
-    var unk_dictionary = unknown_dictionary.dictionary;
-    var unk_target_map = unknown_dictionary.target_map;
-
-    // Pre-compute UTF-8 bytes and character-to-byte offset mapping
-    var utf8Bytes = encoder ? encoder.encode(sentence_str) : this._stringToUtf8(sentence_str);
-    var charToByteOffset = this._buildCharOffsets(sentence_str, utf8Bytes.length);
-    var bytesLen = utf8Bytes.length;
-    var results = this._searchResults;
-
+    var start = 0;  // Index of UTF-16 code unit, while pos counts a surrogate pair as one character
     for (var pos = 0; pos < sentence.length; pos++) {
-        var byteOffset = charToByteOffset[pos];
+        var head_char = sentence.charAt(pos);
 
-        // Use inline commonPrefixSearch with byte offsets
-        var vocabLen = this._commonPrefixSearch(utf8Bytes, byteOffset, bytesLen);
-
-        for (var n = 0; n < vocabLen; n++) {
-            var result = results[n];
-            trie_id = result.v;
-            var byteLen = result.len;
-
-            // Convert byte length to character length
-            var keyEndByte = byteOffset + byteLen;
-            var keyLen = this._byteOffsetToCharLen(charToByteOffset, pos, keyEndByte);
-            var key = sentence_str.substring(pos, pos + keyLen);
-
-            var token_info_ids = target_map[trie_id];
-            var idsLen = token_info_ids.length;
-            for (var i = 0; i < idsLen; i++) {
-                var token_info_id = token_info_ids[i];
-
-                left_id = dictionary.getShort(token_info_id);
-                right_id = dictionary.getShort(token_info_id + 2);
-                word_cost = dictionary.getShort(token_info_id + 4);
-
-                lattice.append(new ViterbiNode(token_info_id, word_cost, pos + 1, keyLen, NODE_TYPE.KNOWN, left_id, right_id, key));
-            }
+        var count = matcher.search(sentence_str, start, sentence_str.length);
+        for (var n = 0; n < count; n++) {
+            var key = sentence_str.substring(start, matcher.ends[n]);
+            this._append(lattice, this.known_index, matcher.trie_ids[n], pos, key, NODE_TYPE.KNOWN);
         }
 
         // Unknown word processing
-        var head_char = sentence.charAt(pos);
-        var head_char_class = unknown_dictionary.lookup(head_char);
-        if (vocabLen === 0 || head_char_class.is_always_invoke === 1) {
-            var unk_key = head_char;
-            var unkKeyLen = 1;
-            if (head_char_class.is_grouping === 1) {
-                var tailLen = sentence.length;
-                for (var k = pos + 1; k < tailLen; k++) {
+        var head_char_class = this.unknown_dictionary.lookup(head_char);
+        if (count === 0 || head_char_class.is_always_invoke) {
+            var end = start + head_char.length;
+            if (head_char_class.is_grouping) {
+                for (var k = pos + 1; k < sentence.length; k++) {
                     var next_char = sentence.charAt(k);
-                    var next_char_class = unknown_dictionary.lookup(next_char);
-                    if (head_char_class.class_name !== next_char_class.class_name) {
+                    if (head_char_class.class_id !== this.unknown_dictionary.lookup(next_char).class_id) {
                         break;
                     }
-                    unk_key += next_char;
-                    unkKeyLen++;
+                    end += next_char.length;
                 }
             }
-
-            var unk_ids = unk_target_map[head_char_class.class_id];
-            var unkIdsLen = unk_ids.length;
-            for (var j = 0; j < unkIdsLen; j++) {
-                var unk_id = unk_ids[j];
-
-                left_id = unk_dictionary.getShort(unk_id);
-                right_id = unk_dictionary.getShort(unk_id + 2);
-                word_cost = unk_dictionary.getShort(unk_id + 4);
-
-                lattice.append(new ViterbiNode(unk_id, word_cost, pos + 1, unkKeyLen, NODE_TYPE.UNKNOWN, left_id, right_id, unk_key));
-            }
+            this._append(lattice, this.unknown_index, head_char_class.class_id, pos,
+                sentence_str.substring(start, end), NODE_TYPE.UNKNOWN);
         }
+        start += head_char.length;
     }
     lattice.appendEos();
 
@@ -175,77 +82,20 @@ ViterbiBuilder.prototype.build = function (sentence_str) {
 };
 
 /**
- * Build character to byte offset mapping
+ * Append nodes for all words which have the same surface form
  */
-ViterbiBuilder.prototype._buildCharOffsets = function(str, bytesLen) {
-    var offsets = new Int32Array(str.length + 1);
-    var byteIdx = 0;
-    var charIdx = 0;
-    var len = str.length;
-
-    while (charIdx < len) {
-        offsets[charIdx] = byteIdx;
-        var code = str.charCodeAt(charIdx);
-
-        if (code < 0x80) {
-            byteIdx += 1;
-        } else if (code < 0x800) {
-            byteIdx += 2;
-        } else if (code >= 0xD800 && code <= 0xDBFF) {
-            byteIdx += 4;
-            charIdx++;
-        } else {
-            byteIdx += 3;
-        }
-        charIdx++;
+ViterbiBuilder.prototype._append = function (lattice, index, key, pos, surface_form, type) {
+    var at = index.find(key);
+    if (at === 0) {
+        return;
     }
-    offsets[charIdx] = byteIdx;
-    return offsets;
-};
-
-/**
- * Convert byte offset to character length
- */
-ViterbiBuilder.prototype._byteOffsetToCharLen = function(charToByteOffset, startCharPos, targetByteOffset) {
-    var charLen = 1;
-    var maxLen = charToByteOffset.length - startCharPos;
-    while (charLen < maxLen && charToByteOffset[startCharPos + charLen] < targetByteOffset) {
-        charLen++;
+    var data = index.data;
+    var length = new SurrogateAwareString(surface_form).length;
+    for (var i = at + 1, last = at + 3 * data[at]; i <= last; i += 3) {
+        var left_id = data[i + 1] & 0xFFFF;
+        var right_id = data[i + 1] >>> 16;
+        lattice.append(new ViterbiNode(data[i], data[i + 2], pos + 1, length, type, left_id, right_id, surface_form));
     }
-    return charLen;
-};
-
-/**
- * Fallback UTF-8 conversion
- */
-ViterbiBuilder.prototype._stringToUtf8 = function(str) {
-    var bytes = new Uint8Array(str.length * 4);
-    var i = 0, j = 0;
-
-    while (i < str.length) {
-        var code = str.charCodeAt(i++);
-        if (code >= 0xD800 && code <= 0xDBFF) {
-            var low = str.charCodeAt(i++);
-            code = (code - 0xD800) * 0x400 + (low - 0xDC00) + 0x10000;
-        }
-
-        if (code < 0x80) {
-            bytes[j++] = code;
-        } else if (code < 0x800) {
-            bytes[j++] = (code >>> 6) | 0xC0;
-            bytes[j++] = (code & 0x3F) | 0x80;
-        } else if (code < 0x10000) {
-            bytes[j++] = (code >>> 12) | 0xE0;
-            bytes[j++] = ((code >> 6) & 0x3f) | 0x80;
-            bytes[j++] = (code & 0x3F) | 0x80;
-        } else {
-            bytes[j++] = (code >>> 18) | 0xF0;
-            bytes[j++] = ((code >> 12) & 0x3F) | 0x80;
-            bytes[j++] = ((code >> 6) & 0x3F) | 0x80;
-            bytes[j++] = (code & 0x3F) | 0x80;
-        }
-    }
-    return bytes.subarray(0, j);
 };
 
 module.exports = ViterbiBuilder;

@@ -25,8 +25,8 @@ var NODE_TYPE = {
     UNKNOWN: 3
 };
 
-// Faster than Number.MAX_VALUE comparison
-var MAX_COST = 1000000000;
+// Costs of very long text exceed 1000000000
+var MAX_COST = Number.MAX_VALUE;
 
 /**
  * ViterbiNode is a node of ViterbiLattice

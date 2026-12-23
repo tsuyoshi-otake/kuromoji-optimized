@@ -18,6 +18,18 @@
 "use strict";
 
 /**
+ * Whether a surrogate pair is at the index. A lone surrogate is not a pair.
+ */
+function isPairAt(str, index) {
+    var upper = str.charCodeAt(index);
+    if (upper < 0xD800 || upper > 0xDBFF || index + 1 >= str.length) {
+        return false;
+    }
+    var lower = str.charCodeAt(index + 1);
+    return lower >= 0xDC00 && lower <= 0xDFFF;
+}
+
+/**
  * String wrapper for UTF-16 surrogate pair (4 bytes)
  * Optimized: Fast-path for strings without surrogate pairs
  * @param {string} str String to wrap
@@ -43,8 +55,7 @@ function SurrogateAwareString(str) {
         this.index_mapping = [];
         for (var pos = 0; pos < len; pos++) {
             this.index_mapping.push(pos);
-            var ch_code = str.charCodeAt(pos);
-            if (ch_code >= 0xD800 && ch_code <= 0xDBFF) {
+            if (isPairAt(str, pos)) {
                 pos++;
             }
         }

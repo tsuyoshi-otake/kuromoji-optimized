@@ -33,6 +33,15 @@ function NodeDictionaryLoader(dic_path) {
 NodeDictionaryLoader.prototype = Object.create(DictionaryLoader.prototype);
 
 /**
+ * Get output buffer size of gunzip, to decompress the whole file at once and to avoid joining small chunks.
+ * The last 4 bytes of gzip is the original size. It is just a hint, so it does no harm even if it is wrong.
+ */
+function getChunkSize(gzipped) {
+    var size = gzipped.length < 4 ? 0 : gzipped.readUInt32LE(gzipped.length - 4);
+    return Math.min(Math.max(size, 1024), 256 * 1024 * 1024);
+}
+
+/**
  * Utility function
  * @param {string} file Dictionary file path
  * @param {NodeDictionaryLoader~onLoad} callback Callback function
@@ -42,12 +51,15 @@ NodeDictionaryLoader.prototype.loadArrayBuffer = function (file, callback) {
         if(err) {
             return callback(err);
         }
-        node_zlib.gunzip(buffer, function (err2, decompressed) {
+        node_zlib.gunzip(buffer, { chunkSize: getChunkSize(buffer) }, function (err2, decompressed) {
             if(err2) {
                 return callback(err2);
             }
-            var typed_array = new Uint8Array(decompressed);
-            callback(null, typed_array.buffer);
+            var array_buffer = decompressed.buffer;
+            if (array_buffer.byteLength !== decompressed.length) {
+                array_buffer = array_buffer.slice(decompressed.byteOffset, decompressed.byteOffset + decompressed.length);
+            }
+            callback(null, array_buffer);
         });
     });
 };

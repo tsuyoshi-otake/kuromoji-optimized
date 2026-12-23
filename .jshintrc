@@ -14,5 +14,6 @@
   "eqnull": true,
   "trailing": true,
   "browser": true,
-  "node": true
+  "node": true,
+  "predef": [ "DecompressionStream", "Map" ]
 }

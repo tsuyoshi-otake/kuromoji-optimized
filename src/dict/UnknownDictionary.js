@@ -19,19 +19,15 @@
 
 var TokenInfoDictionary = require("./TokenInfoDictionary");
 var CharacterDefinition = require("./CharacterDefinition");
-var ByteBuffer = require("../util/ByteBuffer");
 
 /**
  * UnknownDictionary
  * @constructor
  */
 function UnknownDictionary() {
-    this.dictionary = new ByteBuffer(10 * 1024 * 1024);
-    this.target_map = {};  // class_id (of CharacterClass) -> token_info_id (of unknown class)
-    this.pos_buffer = new ByteBuffer(10 * 1024 * 1024);
+    // target_map: class_id (of CharacterClass) -> token_info_id (of unknown class)
+    TokenInfoDictionary.call(this);
     this.character_definition = null;
-    this._features_cache = {};  // Cache for getFeatures results
-    this._features_array_cache = {};  // Cache for split feature arrays
 }
 
 // Inherit from TokenInfoDictionary as a super class

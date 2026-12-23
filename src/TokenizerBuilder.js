@@ -41,7 +41,10 @@ function TokenizerBuilder(option) {
 TokenizerBuilder.prototype.build = function (callback) {
     var loader = new DictionaryLoader(this.dic_path);
     loader.load(function (err, dic) {
-        callback(err, new Tokenizer(dic));
+        if (err) {
+            return callback(err);
+        }
+        callback(null, new Tokenizer(dic));
     });
 };
 

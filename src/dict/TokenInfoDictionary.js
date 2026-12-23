@@ -18,18 +18,31 @@
 "use strict";
 
 var ByteBuffer = require("../util/ByteBuffer");
+var WordIndex = require("./WordIndex");
+
+// Bytes for each word: left_id, right_id, word_cost (short), pos_id (int)
+var ENTRY_SIZE = 10;
+
+// Bound of the features cache. Holding all words in IPADIC takes about 100 MB.
+var MAX_CACHED_FEATURES = 65536;
 
 /**
  * TokenInfoDictionary
  * @constructor
  */
 function TokenInfoDictionary() {
-    this.dictionary = new ByteBuffer(10 * 1024 * 1024);
+    this.dictionary = new ByteBuffer(1024);
     this.target_map = {};  // trie_id (of surface form) -> token_info_id (of token)
-    this.pos_buffer = new ByteBuffer(10 * 1024 * 1024);
-    this._features_cache = {};  // Cache for getFeatures results
-    this._features_array_cache = {};  // Cache for split feature arrays
+    this.pos_buffer = new ByteBuffer(1024);
+    this._initCache();
 }
+
+TokenInfoDictionary.prototype._initCache = function () {
+    this._word_index = null;
+    this._features = null;  // Cache for getFeaturesArray, indexed by token_info_id / ENTRY_SIZE
+    this._features_count = 0;
+    this._interned = new Map();  // Parts of speech are shared by a lot of words
+};
 
 // left_id right_id word_cost ...
 // ^ this position is token_info_id
@@ -86,6 +99,7 @@ TokenInfoDictionary.prototype.addMapping = function (source, target) {
     mapping.push(target);
 
     this.target_map[source] = mapping;
+    this._word_index = null;
 };
 
 TokenInfoDictionary.prototype.targetMapToBuffer = function () {
@@ -107,33 +121,54 @@ TokenInfoDictionary.prototype.targetMapToBuffer = function () {
 // from tid.dat
 TokenInfoDictionary.prototype.loadDictionary = function (array_buffer) {
     this.dictionary = new ByteBuffer(array_buffer);
+    this._initCache();
     return this;
 };
 
 // from tid_pos.dat
 TokenInfoDictionary.prototype.loadPosVector = function (array_buffer) {
     this.pos_buffer = new ByteBuffer(array_buffer);
+    this._initCache();
     return this;
 };
 
 // from tid_map.dat
 TokenInfoDictionary.prototype.loadTargetMap = function (array_buffer) {
-    var buffer = new ByteBuffer(array_buffer);
-    buffer.position = 0;
-    this.target_map = {};
-    buffer.readInt();  // map_keys_size
-    while (true) {
-        if (buffer.buffer.length < buffer.position + 1) {
-            break;
+    this._target_map_buffer = array_buffer;
+    this._word_index = null;
+
+    // Tokenizer uses WordIndex, so do not make hundreds of thousands of arrays unless they are read
+    Object.defineProperty(this, "target_map", {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+            this.target_map = this.getWordIndex().toTargetMap();
+            return this.target_map;
+        },
+        set: function (target_map) {
+            this._target_map_buffer = null;
+            this._word_index = null;
+            Object.defineProperty(this, "target_map", {
+                configurable: true,
+                enumerable: true,
+                value: target_map,
+                writable: true
+            });
         }
-        var key = buffer.readInt();
-        var map_values_size = buffer.readInt();
-        for (var i = 0; i < map_values_size; i++) {
-            var value = buffer.readInt();
-            this.addMapping(key, value);
-        }
-    }
+    });
     return this;
+};
+
+/**
+ * Get words in the form to look up fast. Call this after the dictionary is completed.
+ * @returns {WordIndex}
+ */
+TokenInfoDictionary.prototype.getWordIndex = function () {
+    if (this._word_index == null) {
+        this._word_index = new WordIndex(this._target_map_buffer || this.targetMapToBuffer(), this.dictionary.buffer);
+        this._target_map_buffer = null;
+    }
+    return this._word_index;
 };
 
 /**
@@ -142,29 +177,46 @@ TokenInfoDictionary.prototype.loadTargetMap = function (array_buffer) {
  * @returns {string} Features string concatenated by ","
  */
 TokenInfoDictionary.prototype.getFeatures = function (token_info_id) {
-    var cached = this._features_cache[token_info_id];
-    if (cached !== undefined) {
-        return cached;
+    token_info_id = parseInt(token_info_id, 10);
+    if (isNaN(token_info_id)) {
+        // TODO throw error
+        return "";
     }
-    var pos_id = this.dictionary.getInt(token_info_id + 6);
-    var features = this.pos_buffer.getString(pos_id);
-    this._features_cache[token_info_id] = features;
-    return features;
+    return this.pos_buffer.getString(this.dictionary.getInt(token_info_id + 6));
 };
 
 /**
- * Look up features as array (cached split)
+ * Look up features as array. It is shared with other callers, so must not be modified.
  * @param {number} token_info_id Word ID to look up
- * @returns {Array} Features array
+ * @returns {Array.<string>} Features array
  */
 TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
-    var cached = this._features_array_cache[token_info_id];
-    if (cached !== undefined) {
-        return cached;
+    var index = token_info_id / ENTRY_SIZE;
+    var features;
+    if (this._features !== null) {
+        features = this._features[index];
+        if (features !== undefined) {
+            return features;
+        }
     }
-    var features_line = this.getFeatures(token_info_id);
-    var features = features_line == null ? [] : features_line.split(",");
-    this._features_array_cache[token_info_id] = features;
+    if (this._features === null || this._features_count >= MAX_CACHED_FEATURES) {
+        this._features = new Array(Math.ceil(this.dictionary.size() / ENTRY_SIZE));
+        this._features_count = 0;
+    }
+
+    features = this.getFeatures(token_info_id).split(",");
+    // 1-6: pos, pos_detail_1, pos_detail_2, pos_detail_3, conjugated_type, conjugated_form
+    for (var i = 1; i <= 6 && i < features.length; i++) {
+        var interned = this._interned.get(features[i]);
+        if (interned === undefined) {
+            interned = features[i];
+            this._interned.set(interned, interned);
+        }
+        features[i] = interned;
+    }
+
+    this._features[index] = features;
+    this._features_count++;
     return features;
 };
 
