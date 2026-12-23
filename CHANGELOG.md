@@ -1,3 +1,34 @@
+<a name="1.1.0"></a>
+## [1.1.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/bb5cc59...v1.1.0) (2026-12-23)
+
+Tokens and `word_id` are the same as 1.0.0 except for the bug fixes below.
+
+### Bug Fixes
+
+* tokens after a surrogate pair (emoji, 𠮷 and so on) were broken, which the original does not have
+* text was lost after consecutive surrogate pairs
+* `word_position` was wrong after an unknown word which ends with `、` or `。`
+* process ran out of memory by a long run of characters in the same class
+* lone surrogates and NUL threw an error, or broke tokens
+* `build/kuromoji.js` was the same as the original, without any optimization
+* `https://` in `dicPath` was broken in browsers, and an error of HTTP/2 was ignored
+
+### Performance Improvements
+
+* tokenization is about 2x faster than 1.0.0
+* dictionary loading is about 3x faster, and memory usage is about 1/3
+* remove unused area of dictionary files
+
+### Miscellaneous
+
+* `build()` does not pass a tokenizer to the callback on error
+* Node.js 12 or later is required
+* replace gulp with npm scripts. Tasks for jsdoc, demo, coverage and release are removed, which did not work on any version of Node.js that can run src/
+* remove `async` from dependencies
+* remove `ViterbiNodePool`, which was not used
+
+
+
 <a name="0.1.2"></a>
 ## [0.1.2](https://github.com/takuyaa/kuromoji.js/compare/0.1.1...0.1.2) (2018-03-20)
 
