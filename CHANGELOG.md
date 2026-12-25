@@ -1,3 +1,19 @@
+## Unreleased
+
+Tokens with the default dictionary are not changed.
+
+### Features
+
+* support SudachiDict by the option `sudachiDicPath`, which has better accuracy than IPADIC for modern text. `splitMode` is also added
+* hold SudachiDict in 117 MB of memory, though its file is 202 MB. Connection costs are shared, derivable values are omitted, and the others are packed
+
+### Miscellaneous
+
+* dictionary files may be decompressed in Node.js, as in browsers
+* move the part of `ViterbiDecoder` which does not depend on the dictionary to `LatticeDecoder`
+
+
+
 <a name="1.1.0"></a>
 ## [1.1.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/bb5cc59...v1.1.0) (2026-12-23)
 

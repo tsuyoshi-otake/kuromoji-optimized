@@ -18,12 +18,16 @@
 "use strict";
 
 var Tokenizer = require("./Tokenizer");
+var SudachiTokenizer = require("./sudachi/SudachiTokenizer");
 var DictionaryLoader = require("./loader/NodeDictionaryLoader");
 
 /**
  * TokenizerBuilder create Tokenizer instance.
  * @param {Object} option JSON object which have key-value pairs settings
  * @param {string} option.dicPath Dictionary directory path (or URL using in browser)
+ * @param {string} option.sudachiDicPath File path (or URL) of a binary dictionary of Sudachi, to use it instead of dicPath
+ * @param {string} option.splitMode How to split compound words with a dictionary of Sudachi:
+ *   "A" (short units, default), "B" (middle) or "C" (named entities)
  * @constructor
  */
 function TokenizerBuilder(option) {
@@ -32,6 +36,11 @@ function TokenizerBuilder(option) {
     } else {
         this.dic_path = option.dicPath;
     }
+    this.sudachi_dic_path = option.sudachiDicPath;
+    this.split_mode = option.splitMode == null ? "A" : option.splitMode;
+    if (["A", "B", "C"].indexOf(this.split_mode) < 0) {
+        throw new Error("splitMode must be A, B or C: " + this.split_mode);
+    }
 }
 
 /**
@@ -39,6 +48,9 @@ function TokenizerBuilder(option) {
  * @param {TokenizerBuilder~onLoad} callback Callback function
  */
 TokenizerBuilder.prototype.build = function (callback) {
+    if (this.sudachi_dic_path != null) {
+        return this._buildSudachi(callback);
+    }
     var loader = new DictionaryLoader(this.dic_path);
     loader.load(function (err, dic) {
         if (err) {
@@ -48,11 +60,21 @@ TokenizerBuilder.prototype.build = function (callback) {
     });
 };
 
+TokenizerBuilder.prototype._buildSudachi = function (callback) {
+    var split_mode = this.split_mode;
+    new DictionaryLoader(this.sudachi_dic_path).loadSudachi(function (err, dictionary) {
+        if (err) {
+            return callback(err);
+        }
+        callback(null, new SudachiTokenizer(dictionary, split_mode));
+    });
+};
+
 /**
  * Callback used by build
  * @callback TokenizerBuilder~onLoad
  * @param {Object} err Error object
- * @param {Tokenizer} tokenizer Prepared Tokenizer
+ * @param {(Tokenizer|SudachiTokenizer)} tokenizer Prepared Tokenizer
  */
 
 module.exports = TokenizerBuilder;

@@ -15,5 +15,5 @@
   "trailing": true,
   "browser": true,
   "node": true,
-  "predef": [ "DecompressionStream", "Map" ]
+  "predef": [ "DecompressionStream", "Map", "Promise" ]
 }

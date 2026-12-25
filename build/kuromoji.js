@@ -984,7 +984,7 @@ Tokenizer.prototype.getLattice = function (text) {
 
 module.exports = Tokenizer;
 
-},{"./util/IpadicFormatter":21,"./viterbi/ViterbiBuilder":23,"./viterbi/ViterbiDecoder":24,"./viterbi/ViterbiNode":26,"./viterbi/ViterbiSearcher":27}],4:[function(require,module,exports){
+},{"./util/IpadicFormatter":32,"./viterbi/ViterbiBuilder":35,"./viterbi/ViterbiDecoder":36,"./viterbi/ViterbiNode":38,"./viterbi/ViterbiSearcher":39}],4:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1005,12 +1005,16 @@ module.exports = Tokenizer;
 "use strict";
 
 var Tokenizer = require("./Tokenizer");
+var SudachiTokenizer = require("./sudachi/SudachiTokenizer");
 var DictionaryLoader = require("./loader/NodeDictionaryLoader");
 
 /**
  * TokenizerBuilder create Tokenizer instance.
  * @param {Object} option JSON object which have key-value pairs settings
  * @param {string} option.dicPath Dictionary directory path (or URL using in browser)
+ * @param {string} option.sudachiDicPath File path (or URL) of a binary dictionary of Sudachi, to use it instead of dicPath
+ * @param {string} option.splitMode How to split compound words with a dictionary of Sudachi:
+ *   "A" (short units, default), "B" (middle) or "C" (named entities)
  * @constructor
  */
 function TokenizerBuilder(option) {
@@ -1019,6 +1023,11 @@ function TokenizerBuilder(option) {
     } else {
         this.dic_path = option.dicPath;
     }
+    this.sudachi_dic_path = option.sudachiDicPath;
+    this.split_mode = option.splitMode == null ? "A" : option.splitMode;
+    if (["A", "B", "C"].indexOf(this.split_mode) < 0) {
+        throw new Error("splitMode must be A, B or C: " + this.split_mode);
+    }
 }
 
 /**
@@ -1026,6 +1035,9 @@ function TokenizerBuilder(option) {
  * @param {TokenizerBuilder~onLoad} callback Callback function
  */
 TokenizerBuilder.prototype.build = function (callback) {
+    if (this.sudachi_dic_path != null) {
+        return this._buildSudachi(callback);
+    }
     var loader = new DictionaryLoader(this.dic_path);
     loader.load(function (err, dic) {
         if (err) {
@@ -1035,16 +1047,26 @@ TokenizerBuilder.prototype.build = function (callback) {
     });
 };
 
+TokenizerBuilder.prototype._buildSudachi = function (callback) {
+    var split_mode = this.split_mode;
+    new DictionaryLoader(this.sudachi_dic_path).loadSudachi(function (err, dictionary) {
+        if (err) {
+            return callback(err);
+        }
+        callback(null, new SudachiTokenizer(dictionary, split_mode));
+    });
+};
+
 /**
  * Callback used by build
  * @callback TokenizerBuilder~onLoad
  * @param {Object} err Error object
- * @param {Tokenizer} tokenizer Prepared Tokenizer
+ * @param {(Tokenizer|SudachiTokenizer)} tokenizer Prepared Tokenizer
  */
 
 module.exports = TokenizerBuilder;
 
-},{"./Tokenizer":3,"./loader/NodeDictionaryLoader":18}],5:[function(require,module,exports){
+},{"./Tokenizer":3,"./loader/NodeDictionaryLoader":18,"./sudachi/SudachiTokenizer":28}],5:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1542,7 +1564,7 @@ InvokeDefinitionMap.prototype.toBuffer = function () {
 
 module.exports = InvokeDefinitionMap;
 
-},{"../util/ByteBuffer":20,"./CharacterClass":5}],10:[function(require,module,exports){
+},{"../util/ByteBuffer":31,"./CharacterClass":5}],10:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1940,7 +1962,7 @@ TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
 
 module.exports = TokenInfoDictionary;
 
-},{"../util/ByteBuffer":20,"./WordIndex":13}],12:[function(require,module,exports){
+},{"../util/ByteBuffer":31,"./WordIndex":13}],12:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2557,6 +2579,7 @@ module.exports = BrowserDictionaryLoader;
 "use strict";
 
 var DynamicDictionaries = require("../dict/DynamicDictionaries");
+var SudachiDictionaryReader = require("../sudachi/SudachiDictionaryReader");
 
 /**
  * DictionaryLoader base constructor
@@ -2602,6 +2625,59 @@ DictionaryLoader.prototype.load = function (load_callback) {
 };
 
 /**
+ * Load a binary dictionary of Sudachi, whose path is dic_path. It may be gzipped.
+ * @param {DictionaryLoader~onLoadSudachi} load_callback Callback function called after loaded
+ */
+DictionaryLoader.prototype.loadSudachi = function (load_callback) {
+    // The callback is called out of the promise, so that an error in it is not taken as a rejection
+    function finish(err, dictionary) {
+        setTimeout(function () {
+            load_callback(err, dictionary);
+        }, 0);
+    }
+    this._openSource(this.dic_path).then(function (source) {
+        return new SudachiDictionaryReader(source).read().then(function (dictionary) {
+            return source.close().then(function () {
+                return dictionary;
+            });
+        }, function (err) {
+            function fail() {
+                throw err;
+            }
+            return source.close().then(fail, fail);
+        });
+    }).then(function (dictionary) {
+        finish(null, dictionary);
+    }, finish);
+};
+
+/**
+ * Open a file to read parts of it. This default implementation holds the whole file until it is closed.
+ * @param {string} file
+ * @returns {Promise.<Object>} Source for SudachiDictionaryReader, which also has close() to return a promise
+ */
+DictionaryLoader.prototype._openSource = function (file) {
+    var loadArrayBuffer = this.loadArrayBuffer;
+    return new Promise(function (resolve, reject) {
+        loadArrayBuffer(file, function (err, buffer) {
+            if (err) {
+                return reject(err);
+            }
+            resolve({
+                size: buffer.byteLength,
+                read: function (start, size) {
+                    return Promise.resolve(new Uint8Array(buffer, start, size));
+                },
+                close: function () {
+                    buffer = null;
+                    return Promise.resolve();
+                }
+            });
+        });
+    });
+};
+
+/**
  * Load files in parallel. The callback is called once, on the first error or after all files are loaded.
  */
 DictionaryLoader.prototype._loadAll = function (filenames, callback) {
@@ -2640,9 +2716,2499 @@ DictionaryLoader.prototype._loadAll = function (filenames, callback) {
  * @param {DynamicDictionaries} dic Loaded dictionary
  */
 
+/**
+ * Callback
+ * @callback DictionaryLoader~onLoadSudachi
+ * @param {Object} err Error object
+ * @param {SudachiDictionary} dictionary Loaded dictionary
+ */
+
 module.exports = DictionaryLoader;
 
-},{"../dict/DynamicDictionaries":8}],20:[function(require,module,exports){
+},{"../dict/DynamicDictionaries":8,"../sudachi/SudachiDictionaryReader":25}],20:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+/**
+ * Connection costs without duplicates. A lot of IDs have the same costs as others, and some IDs are not used by any words,
+ * so rows and columns are shared, and IDs are replaced by numbers of rows and columns beforehand.
+ * No extra step is necessary to look up a cost.
+ *
+ * @param {Int16Array} matrix [left_id * size + right_id] -> cost
+ * @param {number} size Number of right_id
+ * @param {Uint8Array} used_lefts left_id -> 1 if it is used
+ * @param {Uint8Array} used_rights
+ * @constructor
+ */
+function ConnectionTable(matrix, size, used_lefts, used_rights) {
+    // IDs of BOS and EOS are 0, and they must not change
+    used_lefts[0] = used_rights[0] = 1;
+    var lefts = listUsed(used_lefts);
+    var columns = findUnique(listUsed(used_rights), function (hashes, right_ids) {
+        lefts.forEach(function (left_id) {
+            var row = left_id * size;
+            for (var i = 0; i < right_ids.length; i++) {
+                hashes[i] = Math.imul(hashes[i] ^ matrix[row + right_ids[i]], 0x01000193);
+            }
+        });
+    }, function (a, b) {
+        return lefts.every(function (left_id) {
+            return matrix[left_id * size + a] === matrix[left_id * size + b];
+        });
+    });
+    var rights = columns.unique_ids;
+    var rows = findUnique(lefts, function (hashes, left_ids) {
+        for (var i = 0; i < left_ids.length; i++) {
+            var row = left_ids[i] * size;
+            var hash = 0;
+            for (var k = 0; k < rights.length; k++) {
+                hash = Math.imul(hash ^ matrix[row + rights[k]], 0x01000193);
+            }
+            hashes[i] = hash;
+        }
+    }, function (a, b) {
+        return rights.every(function (right_id) {
+            return matrix[a * size + right_id] === matrix[b * size + right_id];
+        });
+    });
+
+    this.right_size = rights.length;
+    // [left number * right_size + right number] -> cost
+    this.costs = new Int16Array(rows.unique_ids.length * rights.length);
+    var to = 0;
+    for (var i = 0; i < rows.unique_ids.length; i++) {
+        var row = rows.unique_ids[i] * size;
+        for (var k = 0; k < rights.length; k++) {
+            this.costs[to++] = matrix[row + rights[k]];
+        }
+    }
+    this.left_numbers = rows.numbers;  // Map: left_id in the dictionary file -> number of the row
+    this.right_numbers = columns.numbers;
+}
+
+/**
+ * @param {number} left_id ID in the dictionary file
+ * @param {number} right_id
+ * @returns {number} Numbers of the row (lower 16 bits) and the column (upper 16 bits)
+ */
+ConnectionTable.prototype.getConnection = function (left_id, right_id) {
+    return this.left_numbers.get(left_id) | this.right_numbers.get(right_id) << 16;
+};
+
+function listUsed(is_used) {
+    var ids = [];
+    is_used.forEach(function (used, id) {
+        if (used === 1) {
+            ids.push(id);
+        }
+    });
+    return ids;
+}
+
+/**
+ * @param {Array.<number>} ids
+ * @param {function(Int32Array, Array.<number>)} setHashes
+ * @param {function(number, number): boolean} isSame It is called only if hashes are the same
+ */
+function findUnique(ids, setHashes, isSame) {
+    var hashes = new Int32Array(ids.length);
+    setHashes(hashes, ids);
+    var unique_ids = [];
+    var numbers = new Map();
+    var candidates = new Map();  // hash -> unique IDs
+    ids.forEach(function (id, i) {
+        var same_hash = candidates.get(hashes[i]);
+        if (same_hash === undefined) {
+            candidates.set(hashes[i], same_hash = []);
+        }
+        for (var k = 0; k < same_hash.length; k++) {
+            if (isSame(same_hash[k], id)) {
+                numbers.set(id, numbers.get(same_hash[k]));
+                return;
+            }
+        }
+        same_hash.push(id);
+        numbers.set(id, unique_ids.length);
+        unique_ids.push(id);
+    });
+    return { unique_ids: unique_ids, numbers: numbers };
+}
+
+module.exports = ConnectionTable;
+
+},{}],21:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+// 0 to 9
+var DIGITS = { "〇": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+// Exponents of 10
+var SMALL_UNITS = { "十": 1, "百": 2, "千": 3 };
+var LARGE_UNITS = { "万": 4, "億": 8, "兆": 12 };
+
+/**
+ * Decimal number of any length: significand * 10^scale, or with a decimal point at `point` of the significand
+ */
+function Decimal() {
+    this.clear();
+}
+
+Decimal.prototype.clear = function () {
+    this.significand = "";
+    this.scale = 0;
+    this.point = -1;
+    this.is_all_zero = true;
+};
+
+Decimal.prototype.isEmpty = function () {
+    return this.significand === "";
+};
+
+Decimal.prototype.append = function (digit) {
+    if (digit !== 0) {
+        this.is_all_zero = false;
+    }
+    this.significand += digit;
+};
+
+Decimal.prototype.shift = function (exponent) {
+    if (this.isEmpty()) {
+        this.significand = "1";  // 十 is 10
+    }
+    this.scale += exponent;
+};
+
+Decimal.prototype.setPoint = function () {
+    if (this.scale !== 0 || this.point >= 0) {
+        return false;
+    }
+    this.point = this.significand.length;
+    return true;
+};
+
+Decimal.prototype._normalizeScale = function () {
+    if (this.point < 0) {
+        return;
+    }
+    var fraction = this.significand.length - this.point;
+    if (fraction > this.scale) {
+        this.point += this.scale;
+        this.scale = 0;
+    } else {
+        this.scale -= fraction;
+        this.point = -1;
+    }
+};
+
+Decimal.prototype._getIntegerLength = function () {
+    this._normalizeScale();
+    return this.point >= 0 ? this.point : this.significand.length + this.scale;
+};
+
+/**
+ * Add a smaller number, such as 五十 to 三百
+ * @returns {boolean} false if it is not smaller than the last unit
+ */
+Decimal.prototype.add = function (number) {
+    if (number.isEmpty()) {
+        return true;
+    }
+    if (this.isEmpty()) {
+        this.significand = number.significand;
+        this.scale = number.scale;
+        this.point = number.point;
+        return true;
+    }
+    this._normalizeScale();
+    var length = number._getIntegerLength();
+    if (this.scale < length) {
+        return false;
+    }
+    this.significand += "0".repeat(this.scale - length);
+    if (number.point >= 0) {
+        this.point = this.significand.length + number.point;
+    }
+    this.significand += number.significand;
+    this.scale = number.scale;
+    return true;
+};
+
+Decimal.prototype.toString = function () {
+    if (this.isEmpty()) {
+        return "0";
+    }
+    this._normalizeScale();
+    if (this.scale > 0) {
+        return this.significand + "0".repeat(this.scale);
+    }
+    if (this.point >= 0) {
+        var integer = this.significand.slice(0, this.point) || "0";
+        var fraction = this.significand.slice(this.point).replace(/0+$/, "");
+        return fraction === "" ? integer : integer + "." + fraction;
+    }
+    return this.significand;
+};
+
+/**
+ * NumericParser reads a number such as 1,234.5 and 一億二千万, one character at a time
+ * @constructor
+ */
+function NumericParser() {
+    this.total = new Decimal();
+    this.subtotal = new Decimal();  // Less than 万
+    this.current = new Decimal();
+    this.clear();
+}
+
+NumericParser.prototype.clear = function () {
+    this.total.clear();
+    this.subtotal.clear();
+    this.current.clear();
+    this.digit_length = 0;
+    this.is_first_digit = true;
+    this.has_comma = false;
+    this.has_hanging_point = false;
+    this.error = null;  // "," or "." if it is wrong as a part of the number
+};
+
+NumericParser.prototype._fail = function (error) {
+    this.error = error;
+    return false;
+};
+
+NumericParser.prototype._isCommaValid = function () {
+    if (this.is_first_digit) {
+        return false;
+    }
+    if (this.has_comma) {
+        return this.digit_length === 3;
+    }
+    return this.digit_length <= 3 && !this.current.isEmpty() && !this.current.is_all_zero;
+};
+
+NumericParser.prototype._endUnit = function () {
+    this.current.clear();
+    this.is_first_digit = true;
+    this.digit_length = 0;
+    this.has_comma = false;
+};
+
+/**
+ * @param {string} ch
+ * @returns {boolean} false if the character can not follow the preceding ones
+ */
+NumericParser.prototype.append = function (ch) {
+    if (ch === ".") {
+        this.has_hanging_point = true;
+        if (this.is_first_digit) {
+            return this._fail(".");
+        }
+        if (this.has_comma && !this._isCommaValid()) {
+            return this._fail(",");
+        }
+        if (!this.current.setPoint()) {
+            return this._fail(".");
+        }
+        this.has_comma = false;
+        return true;
+    }
+    if (ch === ",") {
+        if (!this._isCommaValid()) {
+            return this._fail(",");
+        }
+        this.has_comma = true;
+        this.digit_length = 0;
+        return true;
+    }
+    if (SMALL_UNITS.hasOwnProperty(ch)) {
+        this.current.shift(SMALL_UNITS[ch]);
+        if (!this.subtotal.add(this.current)) {
+            return false;
+        }
+        this._endUnit();
+        return true;
+    }
+    if (LARGE_UNITS.hasOwnProperty(ch)) {
+        if (!this.subtotal.add(this.current) || this.subtotal.isEmpty()) {
+            return false;
+        }
+        this.subtotal.shift(LARGE_UNITS[ch]);
+        if (!this.total.add(this.subtotal)) {
+            return false;
+        }
+        this.subtotal.clear();
+        this._endUnit();
+        return true;
+    }
+    var digit = ch >= "0" && ch <= "9" ? Number(ch) : DIGITS[ch];
+    if (digit === undefined) {
+        return false;
+    }
+    this.current.append(digit);
+    this.is_first_digit = false;
+    this.digit_length++;
+    this.has_hanging_point = false;
+    return true;
+};
+
+/**
+ * Finish the number
+ * @returns {boolean} true if the number is valid
+ */
+NumericParser.prototype.done = function () {
+    var is_valid = this.subtotal.add(this.current) && this.total.add(this.subtotal);
+    if (this.has_hanging_point) {
+        return this._fail(".");
+    }
+    if (this.has_comma && this.digit_length !== 3) {
+        return this._fail(",");
+    }
+    return is_valid;
+};
+
+/**
+ * @returns {string} Number in ASCII digits. Call this after done().
+ */
+NumericParser.prototype.getNormalized = function () {
+    return this.total.toString();
+};
+
+module.exports = NumericParser;
+
+},{}],22:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var characters = require("./characters");
+var NumericParser = require("./NumericParser");
+
+var COMMA = 0x2C;
+var POINT = 0x2E;
+
+// Katakana words shorter than this are joined with adjacent katakana
+var MIN_KATAKANA_LENGTH = 3;
+
+/**
+ * Word in the path
+ * @param {number} word_id word_id of a known word, or ~id of an unknown word
+ * @param {number} start Start index in the normalized sentence
+ * @param {number} end
+ * @param {number} pos_id
+ * @param {string} [normalized_form] Set if the word is made by joining words
+ * @constructor
+ */
+function PathWord(word_id, start, end, pos_id, normalized_form) {
+    this.word_id = word_id;
+    this.start = start;
+    this.end = end;
+    this.pos_id = pos_id;
+    this.normalized_form = normalized_form;
+}
+
+PathWord.prototype.isJoined = function () {
+    return this.normalized_form !== undefined;
+};
+
+PathWord.prototype.isKnown = function () {
+    return this.word_id >= 0 && !this.isJoined();
+};
+
+/**
+ * PathRewriter corrects the best path: numbers and unknown katakana words are joined, and
+ * compound words are split into shorter units
+ * @param {SudachiDictionary} dictionary
+ * @param {SudachiDecoder} decoder It has the lattice of the sentence when rewrite() is called
+ * @param {string} mode "A", "B" or "C" (no split)
+ * @constructor
+ */
+function PathRewriter(dictionary, decoder, mode) {
+    this.dictionary = dictionary;
+    this.decoder = decoder;
+    this.mode = mode;
+    this.numeral_pos_id = dictionary.findPosId(characters.NUMERAL);
+    this.noun_pos_id = dictionary.findPosId(characters.NOUN);
+    this.numeric_parser = new NumericParser();
+}
+
+/**
+ * @param {SudachiInput} input
+ * @param {Array.<PathWord>} path
+ * @returns {Array.<PathWord>}
+ */
+PathRewriter.prototype.rewrite = function (input, path) {
+    if ((input.all_categories & (characters.NUMERIC | characters.KANJINUMERIC)) !== 0) {
+        this._joinNumbers(input, path);
+    }
+    if ((input.all_categories & characters.KATAKANA) !== 0) {
+        this._joinKatakana(input, path);
+    }
+    return this.mode === "C" ? path : this._split(input, path);
+};
+
+function join(path, begin, end, pos_id, normalized_form) {
+    var joined = new PathWord(path[begin].word_id, path[begin].start, path[end - 1].end, pos_id, normalized_form);
+    path.splice(begin, end - begin, joined);
+}
+
+PathRewriter.prototype._getNormalizedForm = function (input, word) {
+    return word.word_id >= 0 ? this.dictionary.getNormalizedForm(word.word_id) : input.substring(word.start, word.end);
+};
+
+PathRewriter.prototype._joinNumbers = function (input, path) {
+    var parser = this.numeric_parser;
+    var begin = -1;
+    // A comma and a point are regarded as symbols, after the number turned out to be wrong because of it
+    var is_comma_numeric = true;
+    var is_point_numeric = true;
+
+    for (var i = 0; i < path.length; i++) {
+        var categories = input.getCommonCategories(path[i].start, path[i].end);
+        var symbol = path[i].end - path[i].start === 1 ? input.codes[path[i].start] : 0;
+        if ((categories & (characters.NUMERIC | characters.KANJINUMERIC)) !== 0 ||
+            is_point_numeric && symbol === POINT || is_comma_numeric && symbol === COMMA) {
+            if (begin < 0) {
+                parser.clear();
+                begin = i;
+            }
+            var form = this._getNormalizedForm(input, path[i]);
+            for (var k = 0; k < form.length; k++) {
+                if (!parser.append(form.charAt(k))) {
+                    if (parser.error === ",") {
+                        is_comma_numeric = false;
+                        i = begin - 1;
+                    } else if (parser.error === ".") {
+                        is_point_numeric = false;
+                        i = begin - 1;
+                    }
+                    begin = -1;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (begin >= 0) {
+            i = this._joinNumber(input, path, begin, i);
+            begin = -1;
+        }
+        if (symbol !== COMMA) {
+            is_comma_numeric = true;
+        }
+        if (symbol !== POINT) {
+            is_point_numeric = true;
+        }
+    }
+    if (begin >= 0) {
+        this._joinNumber(input, path, begin, path.length);
+    }
+};
+
+/**
+ * @returns {number} Index of the word to skip, after which numbers are searched
+ */
+PathRewriter.prototype._joinNumber = function (input, path, begin, end) {
+    var parser = this.numeric_parser;
+    var last = end;
+    if (!parser.done()) {
+        // The last comma or point is not a part of the number
+        if (parser.error === null || this._getNormalizedForm(input, path[end - 1]) !== parser.error) {
+            return end;
+        }
+        last = end - 1;
+    }
+    var normalized_form = parser.getNormalized();
+    if (path[begin].pos_id === this.numeral_pos_id &&
+        (last - begin > 1 || normalized_form !== this._getNormalizedForm(input, path[begin]))) {
+        join(path, begin, last, this.numeral_pos_id, normalized_form);
+    }
+    // If it is not joined, the rest may be another number
+    return begin + 1 + (end - last);
+};
+
+PathRewriter.prototype._joinKatakana = function (input, path) {
+    function isKatakana(word) {
+        return (input.getCommonCategories(word.start, word.end) & characters.KATAKANA) !== 0;
+    }
+
+    for (var i = 0; i < path.length; i++) {
+        var word = path[i];
+        if (!isKatakana(word) || word.isKnown() && input.countCharacters(word.start, word.end) >= MIN_KATAKANA_LENGTH) {
+            continue;
+        }
+        var begin = i;
+        while (begin > 0 && isKatakana(path[begin - 1])) {
+            begin--;
+        }
+        var end = i + 1;
+        while (end < path.length && isKatakana(path[end])) {
+            end++;
+        }
+        while (begin < end && input.can_start_unknown[path[begin].start] === 0) {
+            begin++;
+        }
+        if (end - begin > 1) {
+            this._joinUnknownWord(input, path, begin, end);
+            i = begin + 1;
+        }
+    }
+};
+
+/**
+ * Join words into the word in the lattice, or into a new noun if there is no such word
+ */
+PathRewriter.prototype._joinUnknownWord = function (input, path, begin, end) {
+    var start = path[begin].start;
+    var last = path[end - 1].end;
+    var info = this.decoder.findNode(start, last);
+    if (info === undefined) {
+        join(path, begin, end, this.noun_pos_id, input.substring(start, last));
+    } else {
+        path.splice(begin, end - begin, new PathWord(info, start, last, this.decoder.getPosId(info)));
+    }
+};
+
+PathRewriter.prototype._split = function (input, path) {
+    var words = [];
+    for (var i = 0; i < path.length; i++) {
+        if (!path[i].isKnown() || !this._splitWord(input, path[i], words)) {
+            words.push(path[i]);
+        }
+    }
+    return words;
+};
+
+/**
+ * @returns {boolean} false if the word can not be split
+ */
+PathRewriter.prototype._splitWord = function (input, word, words) {
+    var units = this.dictionary.getUnits(word.word_id, this.mode);
+    var count = words.length;
+    var start = word.start;
+    for (var i = 0; i < units.length; i++) {
+        var end = skipBytes(input.codes, start, units[i].bytes);
+        if (i === units.length - 1) {
+            end = word.end;
+        } else if (end >= word.end || input.is_boundary[end] === 0) {
+            // It is in the middle of a character of the original text, such as ㍿
+            words.length = count;
+            return false;
+        }
+        var word_id = units[i].word_id;
+        words.push(new PathWord(word_id, start, end, this.dictionary.getPosId(word_id)));
+        start = end;
+    }
+    return units.length > 0;
+};
+
+/**
+ * @returns {number} Index after the number of bytes in UTF-8
+ */
+function skipBytes(codes, at, bytes) {
+    while (bytes > 0) {
+        var code = codes[at++];
+        // Each half of a surrogate pair is 2 bytes
+        bytes -= code < 0x80 ? 1 : code < 0x800 || code >= 0xD800 && code <= 0xDFFF ? 2 : 3;
+    }
+    return at;
+}
+
+PathRewriter.PathWord = PathWord;
+
+module.exports = PathRewriter;
+
+},{"./NumericParser":21,"./characters":29}],23:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var LatticeDecoder = require("../viterbi/LatticeDecoder");
+var SudachiMatcher = require("./SudachiMatcher");
+var SudachiDictionary = require("./SudachiDictionary");
+var characters = require("./characters");
+var LAST_WORD = SudachiDictionary.LAST_WORD;
+
+/**
+ * SudachiDecoder finds the minimum cost path with a dictionary of Sudachi
+ * @param {SudachiDictionary} dictionary
+ * @constructor
+ */
+function SudachiDecoder(dictionary) {
+    var connections = dictionary.connections;
+    LatticeDecoder.call(this, connections.costs, connections.right_size);
+    this.dictionary = dictionary;
+    this.matcher = new SudachiMatcher(dictionary.trie);
+    this.same_words = new Int32Array(2 + 3 * 64);  // Work area. See _appendWords.
+
+    // Packed unknown words, in the form of _append()
+    var packed = [0];
+    this.unknown_pos_ids = [];  // Unknown word ID -> index of part of speech
+    var pack = function (words) {
+        var at = packed.length;
+        packed.push(words.length);
+        words.forEach(function (word) {
+            packed.push(this.unknown_pos_ids.length, connections.getConnection(word[0], word[0]), word[1]);
+            this.unknown_pos_ids.push(dictionary.findPosId(word[2]));
+        }, this);
+        return at;
+    }.bind(this);
+    this.unknown_rules = characters.UNKNOWN_WORDS.map(function (rule) {
+        return { category: rule.category, invoke: rule.invoke, group: rule.group, length: rule.length, at: pack(rule.words) };
+    });
+    this.fallback_at = pack([characters.FALLBACK_WORD]);
+    this.unknown_words = new Int32Array(packed);
+}
+
+SudachiDecoder.prototype = Object.create(LatticeDecoder.prototype);
+
+/**
+ * Find the best path for a sentence. The path is stored in path_info and path_start.
+ * @param {SudachiInput} input
+ * @returns {number} Number of words
+ */
+SudachiDecoder.prototype.decode = function (input) {
+    var length = input.length;
+    if (length === 0) {
+        return 0;
+    }
+    this._begin(length);
+
+    var matcher = this.matcher;
+    var can_start = input.can_start;
+
+    for (var pos = 0; pos < length; pos++) {
+        if (!this._isReachable(pos)) {
+            continue;
+        }
+        this._collectPrevious(pos);
+
+        var has_words = false;
+        var count = matcher.search(input.codes, pos, length);
+        for (var i = 0; i < count; i++) {
+            var end = matcher.ends[i];
+            if (end === length || can_start[end] === 1) {
+                this._appendWords(matcher.values[i], pos, end);
+                has_words = true;
+            }
+        }
+        var has_unknown_words = input.can_start_unknown[pos] === 1 && this._appendUnknownWords(input, pos, has_words);
+        if (!has_words && !has_unknown_words) {
+            // Extend to where the next word can start, so that the path never breaks
+            var next = pos + 1;
+            while (next < length && can_start[next] === 0) {
+                next++;
+            }
+            this._append(this.unknown_words, this.fallback_at, -1, pos, next);
+        }
+    }
+    return this._finish(0, length);
+};
+
+/**
+ * @param {number} info Value of path_info
+ * @returns {number} Index of part of speech
+ */
+SudachiDecoder.prototype.getPosId = function (info) {
+    return info >= 0 ? this.dictionary.getPosId(info) : this.unknown_pos_ids[~info];
+};
+
+/**
+ * Append all words of a surface form
+ * @param {number} word_id The first word
+ * @param {number} pos Start of the words
+ * @param {number} end End of the words
+ */
+SudachiDecoder.prototype._appendWords = function (word_id, pos, end) {
+    var kinds = this.dictionary.word_kinds;
+    var costs = this.dictionary.word_costs;
+    var connections = this.dictionary.kind_connections;
+    var same_words = this.same_words;
+    var at = 1;  // 0 means that there is no word in _append()
+    var kind;
+    do {
+        if (at + 3 >= same_words.length) {
+            this.same_words = new Int32Array(same_words.length * 2);
+            this.same_words.set(same_words);
+            same_words = this.same_words;
+        }
+        kind = kinds[word_id];
+        same_words[at + 1] = word_id;
+        same_words[at + 2] = connections[kind & ~LAST_WORD];
+        same_words[at + 3] = costs[word_id];
+        at += 3;
+        word_id++;
+    } while (kind < LAST_WORD);
+    same_words[1] = (at - 1) / 3;
+    this._append(same_words, 1, 0, pos, end);
+};
+
+/**
+ * Look up the dictionary
+ * @param {string} surface_form Normalized surface form
+ * @returns {Array.<Object>} All words of the surface form
+ */
+SudachiDecoder.prototype.findWords = function (surface_form) {
+    var codes = Uint16Array.from(surface_form, function (ch) {
+        return ch.charCodeAt(0);
+    });
+    var words = [];
+    var last = this.matcher.search(codes, 0, codes.length) - 1;
+    if (last < 0 || this.matcher.ends[last] !== codes.length) {
+        return words;
+    }
+    var dictionary = this.dictionary;
+    var word_id = this.matcher.values[last];
+    do {
+        words.push({
+            word_id: word_id,
+            kind: dictionary.word_kinds[word_id] & ~LAST_WORD,
+            reading: dictionary.getReading(word_id)
+        });
+    } while (dictionary.word_kinds[word_id++] < LAST_WORD);
+    return words;
+};
+
+/**
+ * @returns {boolean} true if any words are appended
+ */
+SudachiDecoder.prototype._appendUnknownWords = function (input, pos, has_words) {
+    var is_boundary = input.is_boundary;
+    var category = input.categories[pos];
+    var run_end = input.run_ends[pos];
+    var is_appended = false;
+    for (var i = 0; i < this.unknown_rules.length; i++) {
+        var rule = this.unknown_rules[i];
+        if ((category & rule.category) === 0 || has_words && !rule.invoke) {
+            continue;
+        }
+        if (rule.group && (run_end === input.length || is_boundary[run_end] === 1)) {
+            this._append(this.unknown_words, rule.at, -1, pos, run_end);
+            is_appended = true;
+        }
+        // The word of the whole run is already made if characters are grouped
+        var limit = rule.group ? run_end - 1 : run_end;
+        var end = pos;
+        for (var length = 1; length <= rule.length; length++) {
+            end++;
+            while (end < input.length && is_boundary[end] === 0) {
+                end++;
+            }
+            if (end > limit) {
+                break;
+            }
+            this._append(this.unknown_words, rule.at, -1, pos, end);
+            is_appended = true;
+        }
+    }
+    return is_appended;
+};
+
+module.exports = SudachiDecoder;
+
+},{"../viterbi/LatticeDecoder":34,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+// Length of a string pointer is in its upper 5 bits, and the others are position in Strings block.
+// Longer strings are aligned, and spare bits of the position are used for the length.
+var MAX_SIMPLE_LENGTH = 20;
+
+// Flag in word_kinds: the last word of the same surface form
+var LAST_WORD = 0x8000;
+
+// Flags of details
+var HAS_BASIC_FORM = 1;  // Otherwise the basic form is the word itself
+var HAS_NORMALIZED_FORM = 1 << 1;  // Otherwise it is the word itself, or
+var IS_NORMALIZED_BY_BASIC_FORM = 1 << 2;  // that of the basic form
+var HAS_B_UNITS = 1 << 3;
+var HAS_A_UNITS = 1 << 4;  // Otherwise A units are made by splitting B units
+
+// Position of details is stored for every this number of words
+var DETAILS_INTERVAL = 8;
+
+/**
+ * SudachiDictionary holds a dictionary of Sudachi in a small amount of memory.
+ *
+ * word_id is a serial number, and words of the same surface form have successive ones. What is necessary to find the
+ * best path is in arrays of fixed size items. The others are only necessary for words in the result, so values
+ * which can be derived are omitted, and the rest is packed into bytes, which are parsed each time.
+ *
+ * @param {Object} fields See SudachiDictionaryReader
+ * @constructor
+ */
+function SudachiDictionary(fields) {
+    this.version = fields.version;
+    this.parts_of_speech = fields.parts_of_speech;  // 4 levels, conjugation type, and conjugation form
+
+    this.trie = fields.trie;  // Uint32Array. Leaves are the first word_id of the surface form.
+
+    // Kind is a combination of left_id, right_id, part of speech, and whether the word has units
+    this.word_kinds = fields.word_kinds;  // Uint16Array. word_id -> kind | LAST_WORD
+    this.word_costs = fields.word_costs;  // Int16Array
+    this.kind_connections = fields.kind_connections;  // Int32Array. kind -> result of ConnectionTable#getConnection
+    this.kind_pos_ids = fields.kind_pos_ids;  // Uint16Array. kind -> index in parts_of_speech
+    this.kind_has_units = fields.kind_has_units;  // Uint8Array. kind -> 1 if words can be split
+    this.connections = fields.connections;  // ConnectionTable
+
+    this.strings = fields.strings;  // Uint16Array
+    this.headwords = fields.headwords;  // Int32Array. word_id -> string pointer
+    this.readings = fields.readings;
+    this.details = fields.details;  // Uint8Array
+    this.detail_positions = fields.detail_positions;  // Uint32Array
+}
+
+SudachiDictionary.LAST_WORD = LAST_WORD;
+
+SudachiDictionary.prototype._getString = function (pointer) {
+    var length = pointer >>> 27;
+    var start = pointer & 0x7FFFFFF;
+    if (length > MAX_SIMPLE_LENGTH) {
+        var bits = length - MAX_SIMPLE_LENGTH;
+        length = MAX_SIMPLE_LENGTH + (1 << bits) - 1 + (start >>> 27 - bits);
+        start = (start & (1 << 27 - bits) - 1) << bits;
+    }
+    return String.fromCharCode.apply(null, this.strings.subarray(start, start + length));
+};
+
+/**
+ * @param {number} word_id
+ * @returns {string} Surface form in the dictionary, which is not normalized
+ */
+SudachiDictionary.prototype.getHeadword = function (word_id) {
+    return this._getString(this.headwords[word_id]);
+};
+
+SudachiDictionary.prototype.getReading = function (word_id) {
+    return this._getString(this.readings[word_id]);
+};
+
+SudachiDictionary.prototype.getBasicForm = function (word_id) {
+    return this.getHeadword(this._readDetails(word_id).basic_form);
+};
+
+SudachiDictionary.prototype.getNormalizedForm = function (word_id) {
+    var details = this._readDetails(word_id);
+    if (details.is_normalized_by_basic_form) {
+        details = this._readDetails(details.basic_form);
+    }
+    return this.getHeadword(details.normalized_form);
+};
+
+/**
+ * @param {number} word_id
+ * @returns {number} Index in parts_of_speech
+ */
+SudachiDictionary.prototype.getPosId = function (word_id) {
+    return this.kind_pos_ids[this.word_kinds[word_id] & ~LAST_WORD];
+};
+
+/**
+ * @param {string} fields Comma separated values
+ * @returns {number} Index in parts_of_speech, or -1
+ */
+SudachiDictionary.prototype.findPosId = function (fields) {
+    for (var i = 0; i < this.parts_of_speech.length; i++) {
+        if (this.parts_of_speech[i].join(",") === fields) {
+            return i;
+        }
+    }
+    return -1;
+};
+
+/**
+ * Get shorter units which the word consists of
+ * @param {number} word_id
+ * @param {string} mode "A" (the shortest) or "B" (middle)
+ * @returns {Array.<{word_id: number, bytes: number}>} bytes is length of the normalized surface form in UTF-8.
+ *   The array is empty if the word can not be split.
+ */
+SudachiDictionary.prototype.getUnits = function (word_id, mode) {
+    // Most words in text are short, so do not read their details
+    if (this.kind_has_units[this.word_kinds[word_id] & ~LAST_WORD] === 0) {
+        return [];
+    }
+    var details = this._readDetails(word_id);
+    if (mode !== "A") {
+        return details.b_units;
+    }
+    if (details.a_units !== null) {
+        return details.a_units;
+    }
+    return this.splitUnits(details.b_units);
+};
+
+/**
+ * Split B units into A units
+ */
+SudachiDictionary.prototype.splitUnits = function (b_units) {
+    var a_units = [];
+    b_units.forEach(function (unit) {
+        var units = this.getUnits(unit.word_id, "A");
+        if (units.length === 0) {
+            a_units.push(unit);
+        } else {
+            a_units.push.apply(a_units, units);
+        }
+    }, this);
+    return a_units;
+};
+
+/**
+ * Details of a word are: length of the rest, flags, and values for the flags. Integers are of variable length.
+ * The length is 0 if there is nothing.
+ */
+SudachiDictionary.prototype._readDetails = function (word_id) {
+    var bytes = this.details;
+    var at = this.detail_positions[Math.floor(word_id / DETAILS_INTERVAL)];
+    for (var skip = word_id % DETAILS_INTERVAL; skip > 0; skip--) {
+        var length = readInteger();
+        at += length;
+    }
+
+    var details = {
+        basic_form: word_id,
+        normalized_form: word_id,
+        is_normalized_by_basic_form: false,
+        b_units: [],
+        a_units: null  // Not stored
+    };
+    if (readInteger() === 0) {
+        return details;
+    }
+    var flags = bytes[at++];
+    if ((flags & HAS_BASIC_FORM) !== 0) {
+        details.basic_form = readInteger();
+    }
+    if ((flags & HAS_NORMALIZED_FORM) !== 0) {
+        details.normalized_form = readInteger();
+    }
+    details.is_normalized_by_basic_form = (flags & IS_NORMALIZED_BY_BASIC_FORM) !== 0;
+    if ((flags & HAS_B_UNITS) !== 0) {
+        details.b_units = readUnits();
+    }
+    if ((flags & HAS_A_UNITS) !== 0) {
+        details.a_units = readUnits();
+    }
+    return details;
+
+    function readInteger() {
+        var value = 0;
+        var shift = 0;
+        var byte;
+        do {
+            byte = bytes[at++];
+            value |= (byte & 0x7F) << shift;
+            shift += 7;
+        } while (byte >= 0x80);
+        return value;
+    }
+
+    function readUnits() {
+        var units = [];
+        for (var rest = readInteger(); rest > 0; rest--) {
+            units.push({ word_id: readInteger(), bytes: readInteger() });
+        }
+        return units;
+    }
+};
+
+/**
+ * Writes details in the form which _readDetails() reads.
+ * For each word in order of word_id: start(), startUnits() and addUnit() for B and then A if necessary, and finish().
+ * @param {number} number_of_words
+ * @constructor
+ */
+function DetailsWriter(number_of_words) {
+    this.bytes = new Uint8Array(1 << 20);
+    this.length = 0;
+    this.positions = new Uint32Array(Math.ceil(number_of_words / DETAILS_INTERVAL));
+    this.count = 0;
+    this.flags = 0;
+    this.values = [];  // Of the current word. It is reused, since a dictionary has millions of words.
+}
+
+/**
+ * @param {number} basic_form word_id
+ * @param {number} normalized_form word_id
+ * @param {boolean} is_normalized_by_basic_form true if normalized_form is the same as that of basic_form
+ */
+DetailsWriter.prototype.start = function (basic_form, normalized_form, is_normalized_by_basic_form) {
+    var word_id = this.count++;
+    if (word_id % DETAILS_INTERVAL === 0) {
+        this.positions[word_id / DETAILS_INTERVAL] = this.length;
+    }
+    this.flags = 0;
+    this.values.length = 0;
+    if (basic_form !== word_id) {
+        this.flags |= HAS_BASIC_FORM;
+        this.values.push(basic_form);
+    }
+    if (normalized_form !== word_id) {
+        if (is_normalized_by_basic_form) {
+            this.flags |= IS_NORMALIZED_BY_BASIC_FORM;
+        } else {
+            this.flags |= HAS_NORMALIZED_FORM;
+            this.values.push(normalized_form);
+        }
+    }
+};
+
+/**
+ * @param {string} mode "B" if there are any units, or "A" if they are not the same as the result of splitUnits()
+ * @param {number} count Number of units
+ */
+DetailsWriter.prototype.startUnits = function (mode, count) {
+    this.flags |= mode === "A" ? HAS_A_UNITS : HAS_B_UNITS;
+    this.values.push(count);
+};
+
+DetailsWriter.prototype.addUnit = function (word_id, bytes) {
+    this.values.push(word_id, bytes);
+};
+
+DetailsWriter.prototype.finish = function () {
+    if (this.flags === 0) {
+        this._writeInteger(0);
+        return;
+    }
+    var size = 1;
+    for (var i = 0; i < this.values.length; i++) {
+        size += getIntegerSize(this.values[i]);
+    }
+    this._writeInteger(size);
+    this._writeInteger(this.flags);
+    for (var k = 0; k < this.values.length; k++) {
+        this._writeInteger(this.values[k]);
+    }
+};
+
+function getIntegerSize(value) {
+    return value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5;
+}
+
+DetailsWriter.prototype._writeInteger = function (value) {
+    if (this.length + 5 > this.bytes.length) {
+        var bytes = new Uint8Array(this.bytes.length * 2);
+        bytes.set(this.bytes);
+        this.bytes = bytes;
+    }
+    while (value >= 0x80) {
+        this.bytes[this.length++] = value & 0x7F | 0x80;
+        value >>>= 7;
+    }
+    this.bytes[this.length++] = value;
+};
+
+/**
+ * @returns {Uint8Array}
+ */
+DetailsWriter.prototype.getBytes = function () {
+    return this.bytes.slice(0, this.length);
+};
+
+SudachiDictionary.DetailsWriter = DetailsWriter;
+
+module.exports = SudachiDictionary;
+
+},{}],25:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var SudachiDictionary = require("./SudachiDictionary");
+var SudachiMatcher = require("./SudachiMatcher");
+var ConnectionTable = require("./ConnectionTable");
+var characters = require("./characters");
+var DetailsWriter = SudachiDictionary.DetailsWriter;
+var LAST_WORD = SudachiDictionary.LAST_WORD;
+var NO_WORD = SudachiMatcher.NO_WORD;
+
+var MAGIC = "SudachiBinaryDic";
+var SUPPORTED_VERSION = 1;
+var HEADER_SIZE = 4096;
+
+// Words are referred to by their position in Entries block, divided by this
+var ENTRY_UNIT = 8;
+var MIN_ENTRY_SIZE = 32;
+
+// Number of units for A is stored as this value if they are the same as B
+var SAME_AS_B = 255;
+
+var IS_LEAF = 0x80000000;
+
+/**
+ * SudachiDictionaryReader converts system.dic (binary dictionary of Sudachi, format version 1) to SudachiDictionary.
+ * Blocks are read one after another, and those to be converted are released soon, to use less memory.
+ *
+ * @param {Object} source
+ * @param {number} source.size File size
+ * @param {function(number, number): Promise.<Uint8Array>} source.read Read a part of the file: function (start, size).
+ *   The array may be a view of a larger buffer. The reader modifies its content, so others must not use it.
+ * @constructor
+ */
+function SudachiDictionaryReader(source) {
+    this.source = source;
+    this.header = null;
+    this.fields = {};  // Of SudachiDictionary
+}
+
+/**
+ * @returns {Promise.<SudachiDictionary>}
+ */
+SudachiDictionaryReader.prototype.read = function () {
+    var self = this;
+    var fields = this.fields;
+    var kinds;
+    return this.source.read(0, Math.min(HEADER_SIZE, this.source.size)).then(function (bytes) {
+        self.header = readHeader(bytes, self.source.size);
+        fields.version = self.header.reference;
+        return self._readBlock("POS");
+    }).then(function (bytes) {
+        fields.parts_of_speech = readPartsOfSpeech(viewAs(Uint16Array, bytes));
+        return self._readBlock("TrieIndex");
+    }).then(function (bytes) {
+        fields.trie = viewAs(Uint32Array, detach(bytes));
+        return self._readBlock("WordPointers");
+    }).then(function (word_pointers) {
+        return self._readBlock("Entries").then(function (bytes) {
+            var entries = new Entries(bytes);
+            var words = self._numberWords(entries, word_pointers);
+            release(word_pointers);
+            kinds = self._convertEntries(entries, words);
+            release(bytes);
+        });
+    }).then(function () {
+        return self._readBlock("ConnMatrix");
+    }).then(function (bytes) {
+        self._convertConnections(viewAs(Int16Array, bytes), kinds);
+        release(bytes);
+        return self._readBlock("Strings");
+    }).then(function (bytes) {
+        fields.strings = viewAs(Uint16Array, detach(bytes));
+        return new SudachiDictionary(fields);
+    });
+};
+
+SudachiDictionaryReader.prototype._readBlock = function (name) {
+    var block = this.header.blocks[name];
+    return this.source.read(block.start, block.size);
+};
+
+function viewAs(TypedArray, bytes) {
+    return new TypedArray(bytes.buffer, bytes.byteOffset, bytes.length / TypedArray.BYTES_PER_ELEMENT);
+}
+
+function hasOwnBuffer(bytes) {
+    return bytes.length === bytes.buffer.byteLength;
+}
+
+/**
+ * @returns {Uint8Array} The same content which does not retain a larger buffer
+ */
+function detach(bytes) {
+    return hasOwnBuffer(bytes) ? bytes : bytes.slice();
+}
+
+/**
+ * Free memory without waiting for garbage collection if possible, since blocks are large. The array becomes empty.
+ */
+function release(bytes) {
+    if (hasOwnBuffer(bytes) && typeof bytes.buffer.transfer === "function") {
+        bytes.buffer.transfer(0);
+    }
+}
+
+function ByteReader(bytes, position) {
+    this.bytes = bytes;
+    this.position = position;
+}
+
+ByteReader.prototype.readInteger = function () {
+    var value = 0;
+    var unit = 1;
+    var byte;
+    do {
+        byte = this.bytes[this.position++];
+        value += (byte & 0x7F) * unit;
+        unit *= 0x80;
+    } while (byte >= 0x80);
+    return value;
+};
+
+ByteReader.prototype.readString = function () {
+    var length = this.readInteger();
+    var string = "";
+    for (var i = 0; i < length; i++) {
+        string += String.fromCharCode(this.bytes[this.position++]);
+    }
+    return string;
+};
+
+function readHeader(bytes, file_size) {
+    if (String.fromCharCode.apply(null, bytes.subarray(0, MAGIC.length)) !== MAGIC) {
+        throw new Error("Not a binary dictionary of Sudachi, or its format is not supported");
+    }
+    // 64 bit integers: version, creation time, flags
+    var version = bytes[MAGIC.length];
+    if (version !== SUPPORTED_VERSION) {
+        throw new Error("Unsupported format version of Sudachi dictionary: " + version);
+    }
+    var reader = new ByteReader(bytes, MAGIC.length + 24);
+    var header = { signature: reader.readString(), reference: reader.readString(), comment: reader.readString() };
+    reader.readInteger();  // Number of words in the trie
+    reader.readInteger();  // Number of all words
+    header.blocks = {};
+    for (var count = reader.readInteger(); count > 0; count--) {
+        var name = reader.readString();
+        header.blocks[name] = { start: reader.readInteger(), size: reader.readInteger() };
+    }
+    ["ConnMatrix", "POS", "WordPointers", "TrieIndex", "Strings", "Entries"].forEach(function (required) {
+        var block = header.blocks[required];
+        if (block === undefined || block.start + block.size > file_size) {
+            throw new Error("Sudachi dictionary is broken: " + required);
+        }
+    });
+    return header;
+}
+
+function readPartsOfSpeech(shorts) {
+    var at = 1;
+    var parts_of_speech = [];
+    for (var count = shorts[0]; count > 0; count--) {
+        var fields = [];
+        for (var i = 0; i < 6; i++) {
+            var length = shorts[at++];
+            fields.push(String.fromCharCode.apply(null, shorts.subarray(at, at + length)));
+            at += length;
+        }
+        parts_of_speech.push(fields);
+    }
+    return parts_of_speech;
+}
+
+/**
+ * Entries block. Each entry consists of
+ *   left_id, right_id, cost, part of speech (short),
+ *   headword, reading (string pointers), normalized form, basic form (entries),
+ *   length in UTF-8 (short), number of units for C, B and A, and others (byte), and units (entries)
+ */
+function Entries(bytes) {
+    this.shorts = viewAs(Int16Array, bytes);
+    this.ints = viewAs(Int32Array, bytes);
+    this.bytes = bytes;
+    this.is_numbered = new Uint8Array(Math.ceil(bytes.length / ENTRY_UNIT / 8));  // 1 bit for each entry
+}
+
+/**
+ * Give a word_id to the entry. It is stored in place of the headword, not to make a large table.
+ * @returns {boolean} false if the entry already has a word_id
+ */
+Entries.prototype.setWordId = function (entry, word_id) {
+    if (!(entry > 0 && (entry * ENTRY_UNIT + MIN_ENTRY_SIZE) <= this.bytes.length)) {
+        throw new Error("Sudachi dictionary is broken: no word at " + entry);
+    }
+    var bit = 1 << (entry & 7);
+    if ((this.is_numbered[entry >> 3] & bit) !== 0) {
+        return false;
+    }
+    this.is_numbered[entry >> 3] |= bit;
+    this.ints[entry * 2 + 2] = word_id;
+    return true;
+};
+
+Entries.prototype.getWordId = function (entry) {
+    return this.ints[entry * 2 + 2];
+};
+
+/**
+ * @returns {number} String pointer. It is lost after setWordId().
+ */
+Entries.prototype.getHeadword = function (entry) {
+    return this.ints[entry * 2 + 2];
+};
+
+/**
+ * @returns {boolean} false if the word is only referred to by other words
+ */
+Entries.prototype.isIndexed = function (entry) {
+    return this.shorts[entry * 4] >= 0;
+};
+
+Entries.prototype.getNormalizedForm = function (entry) {
+    return this.ints[entry * 2 + 4];
+};
+
+Entries.prototype.getBasicForm = function (entry) {
+    return this.ints[entry * 2 + 5];
+};
+
+Entries.prototype.getByteLength = function (entry) {
+    return this.shorts[entry * 4 + 12] & 0xFFFF;
+};
+
+/**
+ * Units are ints[start] to ints[start + count - 1], which are entries
+ * @param {string} mode "A" or "B"
+ */
+Entries.prototype.getUnitsStart = function (entry, mode) {
+    var at = entry * ENTRY_UNIT + 26;
+    var start = entry * 2 + 8 + this.bytes[at];
+    return mode === "A" && this.bytes[at + 2] !== SAME_AS_B ? start + this.bytes[at + 1] : start;
+};
+
+Entries.prototype.getUnitsCount = function (entry, mode) {
+    var at = entry * ENTRY_UNIT + 26;
+    return mode === "A" && this.bytes[at + 2] !== SAME_AS_B ? this.bytes[at + 2] : this.bytes[at + 1];
+};
+
+/**
+ * @returns {boolean} true if A units are what B units are split into. See SudachiDictionary#splitUnits.
+ */
+Entries.prototype.isSplitOfB = function (entry) {
+    var ints = this.ints;
+    var a = this.getUnitsStart(entry, "A");
+    var a_end = a + this.getUnitsCount(entry, "A");
+    var b = this.getUnitsStart(entry, "B");
+    var b_end = b + this.getUnitsCount(entry, "B");
+    for (; b < b_end; b++) {
+        var count = this.getUnitsCount(ints[b], "A");
+        if (count === 0 && ints[a++] !== ints[b]) {
+            return false;
+        }
+        var start = this.getUnitsStart(ints[b], "A");
+        for (var i = 0; i < count; i++) {
+            if (ints[a++] !== ints[start + i]) {
+                return false;
+            }
+        }
+    }
+    return a === a_end;
+};
+
+/**
+ * Gives a serial number to each combination of two integers, which are less than 32768
+ */
+function Numbering() {
+    this.numbers = new Map();
+}
+
+Numbering.prototype.get = function (a, b) {
+    var key = a << 15 | b;
+    var number = this.numbers.get(key);
+    if (number === undefined) {
+        number = this.numbers.size;
+        this.numbers.set(key, number);
+    }
+    return number;
+};
+
+/**
+ * Give words serial numbers, so that words of the same surface form are successive. They replace leaves of the trie.
+ * Words which can not be found by surface forms follow, if they are referred to by other words.
+ * Headwords are set to the fields here, since entries lose them.
+ * @returns {Object} entries: word_id -> entry, last_words: word_id -> 1 if it is the last word of the surface form
+ */
+SudachiDictionaryReader.prototype._numberWords = function (entries, word_pointers) {
+    var trie = this.fields.trie;
+    var order = new Int32Array(Math.floor(entries.bytes.length / MIN_ENTRY_SIZE));
+    var headwords = new Int32Array(order.length);
+    var last_words = new Uint8Array(order.length);
+    var count = 0;
+
+    function add(entry) {
+        var headword = entries.getHeadword(entry);
+        if (entries.setWordId(entry, count)) {
+            order[count] = entry;
+            headwords[count] = headword;
+            count++;
+        }
+    }
+
+    function addUnits(entry, mode) {
+        var start = entries.getUnitsStart(entry, mode);
+        for (var i = entries.getUnitsCount(entry, mode) - 1; i >= 0; i--) {
+            add(entries.ints[start + i]);
+        }
+    }
+
+    var reader = new ByteReader(word_pointers, 0);
+    for (var i = 0; i < trie.length; i++) {
+        if (trie[i] >= IS_LEAF) {
+            var first = count;
+            reader.position = trie[i] - IS_LEAF;
+            var entry = 0;
+            for (var rest = reader.readInteger(); rest > 0; rest--) {
+                entry += reader.readInteger();
+                if (entries.isIndexed(entry)) {
+                    add(entry);
+                }
+            }
+            trie[i] = IS_LEAF + (count > first ? first : NO_WORD);
+            if (count > first) {
+                last_words[count - 1] = 1;
+            }
+        }
+    }
+    for (var word_id = 0; word_id < count; word_id++) {
+        add(entries.getNormalizedForm(order[word_id]));
+        add(entries.getBasicForm(order[word_id]));
+        addUnits(order[word_id], "B");
+        addUnits(order[word_id], "A");
+    }
+    this.fields.headwords = headwords.slice(0, count);
+    return { entries: order.subarray(0, count), last_words: last_words };
+};
+
+/**
+ * @returns {Array.<Array.<number>>} Kinds of words. The first two values of each are left_id and right_id.
+ */
+SudachiDictionaryReader.prototype._convertEntries = function (entries, words) {
+    var count = words.entries.length;
+    var word_kinds = new Uint16Array(count);
+    var word_costs = new Int16Array(count);
+    var readings = new Int32Array(count);
+    var details = new DetailsWriter(count);
+    var connections = new Numbering();
+    var kinds = new Numbering();
+    var kind_values = [];  // [left_id, right_id, index of part of speech, 1 if words have units]
+
+    function addUnits(entry, mode) {
+        var start = entries.getUnitsStart(entry, mode);
+        var end = start + entries.getUnitsCount(entry, mode);
+        details.startUnits(mode, end - start);
+        for (var i = start; i < end; i++) {
+            details.addUnit(entries.getWordId(entries.ints[i]), entries.getByteLength(entries.ints[i]));
+        }
+    }
+
+    for (var word_id = 0; word_id < count; word_id++) {
+        var entry = words.entries[word_id];
+        var left_id = entries.shorts[entry * 4];
+        var right_id = entries.shorts[entry * 4 + 1];
+        var pos_id = entries.shorts[entry * 4 + 3];
+        // IDs of words which are not indexed are -1
+        var has_units = entries.getUnitsCount(entry, "A") + entries.getUnitsCount(entry, "B") > 0 ? 1 : 0;
+        var kind = kinds.get(connections.get(left_id + 1, right_id + 1), pos_id << 1 | has_units);
+        if (kind === kind_values.length) {
+            if (kind === LAST_WORD) {
+                throw new Error("Sudachi dictionary has too many kinds of words");
+            }
+            kind_values.push([left_id, right_id, pos_id, has_units]);
+        }
+        word_kinds[word_id] = kind | (words.last_words[word_id] === 1 ? LAST_WORD : 0);
+        word_costs[word_id] = entries.shorts[entry * 4 + 2];
+        readings[word_id] = entries.ints[entry * 2 + 3];
+
+        var normalized_form = entries.getNormalizedForm(entry);
+        var basic_form = entries.getBasicForm(entry);
+        details.start(entries.getWordId(basic_form), entries.getWordId(normalized_form),
+            basic_form !== entry && entries.getNormalizedForm(basic_form) === normalized_form);
+        if (entries.getUnitsCount(entry, "B") > 0) {
+            addUnits(entry, "B");
+        }
+        if (!entries.isSplitOfB(entry)) {
+            addUnits(entry, "A");
+        }
+        details.finish();
+    }
+
+    var fields = this.fields;
+    fields.word_kinds = word_kinds;
+    fields.word_costs = word_costs;
+    fields.readings = readings;
+    fields.details = details.getBytes();
+    fields.detail_positions = details.positions;
+    fields.kind_pos_ids = Uint16Array.from(kind_values, function (values) {
+        return values[2];
+    });
+    fields.kind_has_units = Uint8Array.from(kind_values, function (values) {
+        return values[3];
+    });
+    return kind_values;
+};
+
+/**
+ * @param {Int16Array} shorts Number of right_id, number of left_id, and the matrix
+ */
+SudachiDictionaryReader.prototype._convertConnections = function (shorts, kinds) {
+    var right_size = shorts[0];
+    var left_size = shorts[1];
+    var used_lefts = new Uint8Array(left_size);
+    var used_rights = new Uint8Array(right_size);
+    characters.getConnectionIds().forEach(function (id) {
+        used_lefts[id] = used_rights[id] = 1;
+    });
+    // Words which are only referred to by other words do not have connection IDs
+    kinds.forEach(function (kind) {
+        if (kind[0] >= 0) {
+            used_lefts[kind[0]] = 1;
+            used_rights[kind[1]] = 1;
+        }
+    });
+    var table = new ConnectionTable(shorts.subarray(2, 2 + left_size * right_size), right_size, used_lefts, used_rights);
+    this.fields.connections = table;
+    this.fields.kind_connections = Int32Array.from(kinds, function (kind) {
+        return kind[0] >= 0 ? table.getConnection(kind[0], kind[1]) : 0;
+    });
+};
+
+module.exports = SudachiDictionaryReader;
+
+},{"./ConnectionTable":20,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],26:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var characters = require("./characters");
+
+var PROLONGED_SOUND_MARK = 0x30FC;  // ー
+var UNBREAKABLE_LETTERS = characters.ALPHA | characters.GREEK | characters.CYRILLIC;
+
+/**
+ * SudachiInput holds a normalized sentence, and maps it to the original text.
+ *
+ * Words in the dictionary are in lower case and NFKC, so the text needs to be normalized in the same way.
+ * All arrays are indexed by UTF-16 code units of the normalized sentence.
+ * @constructor
+ */
+function SudachiInput() {
+    this.category_map = characters.buildCategoryMap();
+    this.normalized_characters = [];  // Cache for BMP. null: the character does not change.
+    this.length = 0;
+    this._allocate(256);
+}
+
+SudachiInput.prototype._allocate = function (size) {
+    this.codes = new Uint16Array(size);
+    // Index in the original text. Items from 0 to length are valid.
+    this.origins = new Int32Array(size + 1);
+    // 1 if the code unit is the beginning of a character in the original text
+    this.is_boundary = new Uint8Array(size);
+    this.categories = new Uint16Array(size);
+    // 1 if a word can start with the character
+    this.can_start = new Uint8Array(size);
+    // 1 if an unknown word can start with the character
+    this.can_start_unknown = new Uint8Array(size);
+    // End of successive characters which have a category in common
+    this.run_ends = new Int32Array(size);
+};
+
+SudachiInput.prototype._grow = function () {
+    var codes = this.codes;
+    var origins = this.origins;
+    var is_boundary = this.is_boundary;
+    this._allocate(codes.length * 2);
+    this.codes.set(codes);
+    this.origins.set(origins);
+    this.is_boundary.set(is_boundary);
+};
+
+/**
+ * Set a sentence
+ * @param {string} text
+ * @param {number} start Start index of the sentence in text
+ * @param {number} end End index of the sentence in text
+ */
+SudachiInput.prototype.set = function (text, start, end) {
+    this._normalize(text, start, end);
+    this._classify();
+};
+
+SudachiInput.prototype._normalize = function (text, start, end) {
+    var cache = this.normalized_characters;
+    this.length = 0;
+    for (var i = start; i < end;) {
+        var origin = i;
+        var code = text.charCodeAt(i++);
+        var next = i < end ? text.charCodeAt(i) : 0;
+        if (isVoicedSoundMark(next)) {
+            var voiced = composeVoicedSound(code, next);
+            if (voiced !== 0) {
+                this._push(voiced, origin, 1);
+                i++;
+                continue;
+            }
+        }
+        var normalized;
+        if (code >= 0xD800 && code <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) {
+            normalized = normalizeCharacter(text.substring(origin, ++i));
+        } else {
+            normalized = cache[code];
+            if (normalized === undefined) {
+                normalized = normalizeCharacter(text.charAt(origin));
+                normalized = cache[code] = normalized === text.charAt(origin) ? null : normalized;
+            }
+            if (normalized === null) {
+                this._push(code, origin, 1);
+                continue;
+            }
+        }
+        for (var k = 0; k < normalized.length; k++) {
+            this._push(normalized.charCodeAt(k), origin, k === 0 ? 1 : 0);
+        }
+    }
+    this.origins[this.length] = end;
+};
+
+SudachiInput.prototype._push = function (code, origin, is_boundary) {
+    var at = this.length;
+    // Successive prolonged sound marks are regarded as one
+    if (isProlongedSoundMark(code) && at > 0 && isProlongedSoundMark(this.codes[at - 1])) {
+        this.codes[at - 1] = PROLONGED_SOUND_MARK;
+        return;
+    }
+    if (at === this.codes.length) {
+        this._grow();
+    }
+    this.codes[at] = code;
+    this.origins[at] = origin;
+    this.is_boundary[at] = is_boundary;
+    this.length++;
+};
+
+/**
+ * Get categories of characters, and find where words can start
+ */
+SudachiInput.prototype._classify = function () {
+    var length = this.length;
+    var codes = this.codes;
+    var categories = this.categories;
+    var can_start = this.can_start;
+    var can_start_unknown = this.can_start_unknown;
+    var preceding = 0;
+    var is_joined = false;  // The preceding character is a joiner
+    var i;
+
+    this.all_categories = 0;
+    for (i = 0; i < length; i++) {
+        var code = codes[i];
+        var category = this.category_map[code];
+        var pair = 0;
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < length && codes[i + 1] >= 0xDC00 && codes[i + 1] <= 0xDFFF) {
+            pair = codes[i + 1];
+            category = characters.getSupplementaryCategory((code - 0xD800) * 0x400 + (pair - 0xDC00) + 0x10000);
+        }
+
+        // Do not start a word in the middle of successive letters
+        can_start[i] = (category & preceding & UNBREAKABLE_LETTERS) === 0 ? this.is_boundary[i] : 0;
+        can_start_unknown[i] = is_joined || (category & (characters.NO_START | characters.NO_START_NEXT)) !== 0 ?
+            0 : can_start[i];
+        is_joined = (category & characters.NO_START_NEXT) !== 0;
+        preceding = category;
+        categories[i] = category;
+        this.all_categories |= category;
+        if (pair !== 0) {
+            i++;
+            categories[i] = category;
+            can_start[i] = 0;
+            can_start_unknown[i] = 0;
+            this.is_boundary[i] = 0;
+        }
+    }
+
+    var run_ends = this.run_ends;
+    for (i = 0; i < length;) {
+        var end = i + 1;
+        var common = categories[i] & characters.ALL;
+        while (end < length && (common &= categories[end]) !== 0) {
+            end++;
+        }
+        run_ends.fill(end, i, end);
+        i = end;
+    }
+};
+
+/**
+ * @returns {number} Bits of categories to which all characters in the range belong
+ */
+SudachiInput.prototype.getCommonCategories = function (start, end) {
+    var common = characters.ALL;
+    for (var i = start; i < end; i++) {
+        common &= this.categories[i];
+    }
+    return common;
+};
+
+/**
+ * @returns {number} Number of characters, regarding a surrogate pair as one character
+ */
+SudachiInput.prototype.countCharacters = function (start, end) {
+    var count = 0;
+    for (var i = start; i < end; i++) {
+        if (this.codes[i] < 0xDC00 || this.codes[i] > 0xDFFF) {
+            count++;
+        }
+    }
+    return count;
+};
+
+/**
+ * @returns {string} Part of the normalized sentence
+ */
+SudachiInput.prototype.substring = function (start, end) {
+    var string = "";
+    for (var i = start; i < end; i += 4096) {
+        string += String.fromCharCode.apply(null, this.codes.subarray(i, Math.min(i + 4096, end)));
+    }
+    return string;
+};
+
+function isProlongedSoundMark(code) {
+    return code === PROLONGED_SOUND_MARK || code === 0x2D || code === 0x2053 || code === 0x301C || code === 0x3030;
+}
+
+function isVoicedSoundMark(code) {
+    return code >= 0x3099 && code <= 0x309C || code === 0xFF9E || code === 0xFF9F;
+}
+
+/**
+ * Compose kana and a voiced (or semi-voiced) sound mark which is a separate character
+ * @returns {number} Composed character, or 0 if they can not be composed
+ */
+function composeVoicedSound(code, mark) {
+    var is_half_width = code >= 0xFF73 && code <= 0xFF8E;
+    if (is_half_width) {
+        if (mark < 0xFF9E) {
+            return 0;
+        }
+        code = String.fromCharCode(code).normalize("NFKC").charCodeAt(0);
+    }
+    // う, か to と, は to ほ
+    var hiragana = code >= 0x30A1 ? code - 0x60 : code;
+    if (hiragana !== 0x3046 && !(hiragana >= 0x304B && hiragana <= 0x3068) && !(hiragana >= 0x306F && hiragana <= 0x307B)) {
+        return 0;
+    }
+    var is_semi_voiced = mark === 0x309A || mark === 0x309C || mark === 0xFF9F;
+    var composed = String.fromCharCode(code, is_semi_voiced ? 0x309A : 0x3099).normalize("NFC");
+    return composed.length === 1 ? composed.charCodeAt(0) : 0;
+}
+
+function normalizeCharacter(character) {
+    var lower = character.toLowerCase();
+    return characters.isNormalizationIgnored(lower.charCodeAt(0)) ? lower : lower.normalize("NFKC");
+}
+
+module.exports = SudachiInput;
+
+},{"./characters":29}],27:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+// Value of a surface form which should not be found
+var NO_WORD = 0x7FFFFFFF;
+
+/**
+ * Finds every dictionary word that starts at a given position.
+ * It is the counterpart of PrefixMatcher for the double array of darts-clone, which is keyed by UTF-8.
+ *
+ * @param {Uint32Array} trie Its values are 0 to NO_WORD
+ * @constructor
+ */
+function SudachiMatcher(trie) {
+    this.trie = trie;
+
+    // Matches of the last search(), in ascending order of length
+    this.values = new Int32Array(64);
+    this.ends = new Int32Array(64);
+
+    // Trie unit reached by each BMP character from the root (0: no word starts with it)
+    this.first_units = new Int32Array(0x10000);
+    // NUL is the terminal code of the trie, and surrogates are not characters by themselves
+    for (var code = 1; code < 0x10000; code++) {
+        if (code < 0xD800 || code > 0xDFFF) {
+            this.first_units[code] = this._step(0, code);
+        }
+    }
+}
+
+/**
+ * @param {number} unit Content of the trie
+ * @returns {number} Offset to children
+ */
+function getOffset(unit) {
+    return unit >>> 10 << ((unit & 0x200) >>> 6);
+}
+
+SudachiMatcher.prototype._stepByte = function (at, byte) {
+    var child = at ^ getOffset(this.trie[at]) ^ byte;
+    // The highest bit is not 0 in leaves
+    return (this.trie[child] & 0x800000FF) === byte ? child : 0;
+};
+
+/**
+ * Follow one code point (1 to 4 bytes in UTF-8)
+ * @param {number} at Position in the trie
+ * @param {number} code Code point
+ * @returns {number} Position in the trie, or 0 if there is no such path
+ */
+SudachiMatcher.prototype._step = function (at, code) {
+    if (code < 0x80) {
+        return this._stepByte(at, code);
+    }
+    if (code < 0x800) {
+        at = this._stepByte(at, code >>> 6 | 0xC0);
+    } else {
+        if (code < 0x10000) {
+            at = this._stepByte(at, code >>> 12 | 0xE0);
+        } else {
+            at = this._stepByte(at, code >>> 18 | 0xF0);
+            at = at && this._stepByte(at, code >>> 12 & 0x3F | 0x80);
+        }
+        at = at && this._stepByte(at, code >>> 6 & 0x3F | 0x80);
+    }
+    return at && this._stepByte(at, code & 0x3F | 0x80);
+};
+
+SudachiMatcher.prototype._grow = function () {
+    var values = new Int32Array(this.values.length * 2);
+    var ends = new Int32Array(this.ends.length * 2);
+    values.set(this.values);
+    ends.set(this.ends);
+    this.values = values;
+    this.ends = ends;
+};
+
+/**
+ * Search words which start at the position. Results are stored in values and ends.
+ * @param {Uint16Array} codes UTF-16 code units
+ * @param {number} start Index to start with
+ * @param {number} limit Words do not go beyond this index
+ * @returns {number} Number of matches
+ */
+SudachiMatcher.prototype.search = function (codes, start, limit) {
+    var trie = this.trie;
+    var count = 0;
+    var at = 0;
+    for (var i = start; i < limit;) {
+        var code = codes[i++];
+        if (code >= 0xD800 && code <= 0xDFFF) {
+            var low = code <= 0xDBFF && i < limit ? codes[i] : 0;
+            if (low < 0xDC00 || low > 0xDFFF) {
+                break;  // Lone surrogate
+            }
+            i++;
+            at = this._step(at, (code - 0xD800) * 0x400 + (low - 0xDC00) + 0x10000);
+        } else if (at === 0) {
+            at = this.first_units[code];
+        } else if (code === 0) {
+            break;
+        } else {
+            at = this._step(at, code);
+        }
+        if (at === 0) {
+            break;
+        }
+        var unit = trie[at];
+        if ((unit & 0x100) !== 0) {
+            var value = trie[at ^ getOffset(unit)] & 0x7FFFFFFF;
+            if (value !== NO_WORD) {
+                if (count === this.ends.length) {
+                    this._grow();
+                }
+                this.values[count] = value;
+                this.ends[count] = i;
+                count++;
+            }
+        }
+    }
+    return count;
+};
+
+SudachiMatcher.NO_WORD = NO_WORD;
+
+module.exports = SudachiMatcher;
+
+},{}],28:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var SudachiInput = require("./SudachiInput");
+var SudachiDecoder = require("./SudachiDecoder");
+var PathRewriter = require("./PathRewriter");
+var readNumber = require("./readNumber");
+var PathWord = PathRewriter.PathWord;
+
+// Longer text is analyzed in parts to save memory
+var MAX_PART_LENGTH = 4096;
+
+// The dictionary prefers formal readings of these words. Use everyday ones, which are the same as IPADIC.
+// [surface form, reading in the dictionary, preferred reading]
+var PREFERRED_READINGS = [
+    ["私", "ワタクシ", "ワタシ"],
+    ["明日", "アス", "アシタ"]
+];
+
+// Bound of the cache of words
+var MAX_CACHED_WORDS = 65536;
+
+/**
+ * Tokenizer for a dictionary of Sudachi. Its tokens have the same properties as Tokenizer, and normalized_form.
+ * @param {SudachiDictionary} dictionary
+ * @param {string} split_mode "A" (short units), "B" (middle) or "C" (named entities)
+ * @constructor
+ */
+function SudachiTokenizer(dictionary, split_mode) {
+    this.dictionary = dictionary;
+    this.input = new SudachiInput();
+    this.decoder = new SudachiDecoder(dictionary);
+    this.rewriter = new PathRewriter(dictionary, this.decoder, split_mode);
+    this.cache = new Map();  // word_id -> strings of the word
+    this.preferred_words = findPreferredWords(this.decoder);  // word_id -> word_id of the preferred reading
+}
+
+/**
+ * Only a word of the same kind (part of speech and connection) is replaced, so it has no influence on other words
+ */
+function findPreferredWords(decoder) {
+    var preferred_words = new Map();
+    PREFERRED_READINGS.forEach(function (item) {
+        var words = decoder.findWords(item[0]);
+        words.forEach(function (from) {
+            words.forEach(function (to) {
+                if (from.reading === item[1] && to.reading === item[2] && from.kind === to.kind) {
+                    preferred_words.set(from.word_id, to.word_id);
+                }
+            });
+        });
+    });
+    return preferred_words;
+}
+
+/**
+ * Tokenize text
+ * @param {string} text Input text to analyze
+ * @returns {Array} Tokens
+ */
+SudachiTokenizer.prototype.tokenize = function (text) {
+    var tokens = [];
+    var position = 1;
+    for (var start = 0; start < text.length;) {
+        var end = findPartEnd(text, start);
+        position = this._tokenizeRange(text, start, end, position, tokens);
+        start = end;
+    }
+    return tokens;
+};
+
+/**
+ * Long text is divided after a newline or 。, where there is little influence on the result
+ */
+function findPartEnd(text, start) {
+    var limit = start + MAX_PART_LENGTH;
+    if (text.length <= limit) {
+        return text.length;
+    }
+    var end = text.lastIndexOf("\n", limit - 1) + 1;
+    if (end <= start) {
+        end = text.lastIndexOf("。", limit - 1) + 1;
+    }
+    if (end <= start) {
+        end = limit + text.substring(limit).search(/[\n。]/) + 1;
+        end = end === limit ? text.length : end;
+    }
+    // Successive spaces are a word
+    while (end < text.length && /\s/.test(text.charAt(end))) {
+        end++;
+    }
+    return end;
+}
+
+SudachiTokenizer.prototype._tokenizeRange = function (text, start, end, position, tokens) {
+    var input = this.input;
+    var decoder = this.decoder;
+    input.set(text, start, end);
+    var count = decoder.decode(input);
+
+    var path = [];
+    for (var i = 0; i < count; i++) {
+        var info = decoder.path_info[i];
+        path.push(new PathWord(info, decoder.path_start[i], i + 1 < count ? decoder.path_start[i + 1] : input.length,
+            decoder.getPosId(info)));
+    }
+    path = this.rewriter.rewrite(input, path);
+
+    for (var k = 0; k < path.length; k++) {
+        var word = path[k];
+        var surface_form = text.substring(input.origins[word.start], input.origins[word.end]);
+        tokens.push(this._format(word, surface_form, position));
+        position += countCharacters(surface_form);
+    }
+    return position;
+};
+
+SudachiTokenizer.prototype._getStrings = function (word_id) {
+    var strings = this.cache.get(word_id);
+    if (strings === undefined) {
+        if (this.cache.size >= MAX_CACHED_WORDS) {
+            this.cache.clear();
+        }
+        strings = {
+            basic_form: this.dictionary.getBasicForm(word_id),
+            normalized_form: this.dictionary.getNormalizedForm(word_id),
+            reading: this.dictionary.getReading(word_id)
+        };
+        this.cache.set(word_id, strings);
+    }
+    return strings;
+};
+
+/**
+ * Get strings of a word which is not in the dictionary
+ */
+SudachiTokenizer.prototype._makeStrings = function (word, surface_form) {
+    var normalized_form = word.isJoined() ? word.normalized_form : this.input.substring(word.start, word.end);
+    return {
+        basic_form: surface_form,
+        normalized_form: normalized_form,
+        reading: /^[0-9]+(\.[0-9]+)?$/.test(normalized_form) ? readNumber(normalized_form) : undefined
+    };
+};
+
+SudachiTokenizer.prototype._format = function (word, surface_form, position) {
+    var is_known = word.isKnown();
+    var preferred_id = is_known ? this.preferred_words.get(word.word_id) : undefined;
+    var word_id = preferred_id === undefined ? word.word_id : preferred_id;
+    var strings = is_known ? this._getStrings(word_id) : this._makeStrings(word, surface_form);
+    var pos = this.dictionary.parts_of_speech[word.pos_id];
+    return {
+        word_id: is_known ? word_id : word.isJoined() ? -1 : ~word_id,
+        word_type: is_known ? "KNOWN" : "UNKNOWN",
+        word_position: position,
+        surface_form: surface_form,
+        pos: pos[0],
+        pos_detail_1: pos[1],
+        pos_detail_2: pos[2],
+        pos_detail_3: pos[3],
+        conjugated_type: pos[4],
+        conjugated_form: pos[5],
+        basic_form: strings.basic_form,
+        reading: strings.reading,
+        pronunciation: undefined,  // Not in the dictionary
+        normalized_form: strings.normalized_form
+    };
+};
+
+/**
+ * Count characters, regarding a surrogate pair as one character
+ */
+function countCharacters(string) {
+    var count = string.length;
+    for (var i = 1; i < string.length; i++) {
+        var code = string.charCodeAt(i);
+        var preceding = string.charCodeAt(i - 1);
+        if (code >= 0xDC00 && code <= 0xDFFF && preceding >= 0xD800 && preceding <= 0xDBFF) {
+            count--;
+        }
+    }
+    return count;
+}
+
+module.exports = SudachiTokenizer;
+
+},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./readNumber":30}],29:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+// Definitions of characters and unknown words, which are not in system.dic.
+// Ported from char.def, unk.def and rewrite.def of Sudachi (Apache License 2.0, Works Applications Co., Ltd.)
+// https://github.com/WorksApplications/sudachi.rs/tree/develop/resources
+
+// A character may belong to two or more categories. Unknown words are made in this order.
+var DEFAULT = 1;
+var SPACE = 1 << 1;
+var KANJI = 1 << 2;
+var SYMBOL = 1 << 3;
+var NUMERIC = 1 << 4;
+var ALPHA = 1 << 5;
+var HIRAGANA = 1 << 6;
+var KATAKANA = 1 << 7;
+var KANJINUMERIC = 1 << 8;
+var GREEK = 1 << 9;
+var CYRILLIC = 1 << 10;
+var ALL = (1 << 11) - 1;
+// Unknown word can not start with the character
+var NO_START = 1 << 11;
+// Unknown word can not start with the character, nor the next one
+var NO_START_NEXT = 1 << 12;
+
+var RANGES = [
+    0x0009, 0x000B, SPACE, 0x000D, 0x000D, SPACE, 0x0020, 0x0020, SPACE,
+    // ASCII and Latin
+    0x0021, 0x002F, SYMBOL, 0x0030, 0x0039, NUMERIC, 0x003A, 0x0040, SYMBOL, 0x0041, 0x005A, ALPHA,
+    0x005B, 0x0060, SYMBOL, 0x0061, 0x007A, ALPHA, 0x007B, 0x007E, SYMBOL, 0x00A1, 0x00BF, SYMBOL,
+    0x00C0, 0x00D6, ALPHA, 0x00D7, 0x00D7, SYMBOL, 0x00D8, 0x00F6, ALPHA, 0x00F7, 0x00F7, SYMBOL,
+    0x00F8, 0x0236, ALPHA, 0x1E00, 0x1EF9, ALPHA,
+    // Cyrillic and Greek
+    0x0400, 0x04F9, CYRILLIC, 0x0500, 0x050F, CYRILLIC, 0x0374, 0x03FB, GREEK,
+    // Kana. Small letters and prolonged sound marks do not start an unknown word.
+    0x3041, 0x309F, HIRAGANA, 0x309B, 0x309C, KATAKANA, 0x30A1, 0x30FA, KATAKANA, 0x30FC, 0x30FF, KATAKANA,
+    0x31F0, 0x31FF, KATAKANA, 0xFF66, 0xFF9F, KATAKANA,
+    0x30A1, 0x30A1, NO_START, 0x30A3, 0x30A3, NO_START, 0x30A5, 0x30A5, NO_START, 0x30A7, 0x30A7, NO_START,
+    0x30A9, 0x30A9, NO_START, 0x30E3, 0x30E3, NO_START, 0x30E5, 0x30E5, NO_START, 0x30E7, 0x30E7, NO_START,
+    0x30EE, 0x30EE, NO_START, 0x30FC, 0x30FE, NO_START,
+    // Kanji
+    0x2E80, 0x2EF3, KANJI, 0x2F00, 0x2FD5, KANJI, 0x3005, 0x3005, KANJI | NO_START, 0x3007, 0x3007, KANJI | KANJINUMERIC,
+    0x3400, 0x4DB5, KANJI, 0x4E00, 0x9FFF, KANJI, 0xF900, 0xFA2D, KANJI, 0xFA30, 0xFA6A, KANJI,
+    0x4E00, 0x4E00, KANJINUMERIC, 0x4E8C, 0x4E8C, KANJINUMERIC, 0x4E09, 0x4E09, KANJINUMERIC,  // 一二三
+    0x56DB, 0x56DB, KANJINUMERIC, 0x4E94, 0x4E94, KANJINUMERIC, 0x516D, 0x516D, KANJINUMERIC,  // 四五六
+    0x4E03, 0x4E03, KANJINUMERIC, 0x516B, 0x516B, KANJINUMERIC, 0x4E5D, 0x4E5D, KANJINUMERIC,  // 七八九
+    0x5341, 0x5341, KANJINUMERIC, 0x767E, 0x767E, KANJINUMERIC, 0x5343, 0x5343, KANJINUMERIC,  // 十百千
+    0x4E07, 0x4E07, KANJINUMERIC, 0x5104, 0x5104, KANJINUMERIC, 0x5146, 0x5146, KANJINUMERIC,  // 万億兆
+    // Full width forms
+    0xFF10, 0xFF19, NUMERIC, 0xFF21, 0xFF3A, ALPHA, 0xFF41, 0xFF5A, ALPHA, 0xFF01, 0xFF0F, SYMBOL,
+    0xFF1A, 0xFF20, SYMBOL, 0xFF3B, 0xFF40, SYMBOL, 0xFF5B, 0xFF65, SYMBOL, 0xFFE0, 0xFFEF, SYMBOL,
+    // Symbols
+    0x2000, 0x206F, SYMBOL, 0x2070, 0x209F, NUMERIC, 0x20A0, 0x20CF, SYMBOL, 0x2100, 0x214F, SYMBOL,
+    0x2150, 0x218F, NUMERIC, 0x2190, 0x23FF, SYMBOL, 0x2460, 0x24FF, SYMBOL, 0x2501, 0x26FE, SYMBOL,
+    0x2700, 0x2BFF, SYMBOL, 0x3000, 0x303F, SYMBOL, 0x3200, 0x32FE, SYMBOL, 0x3300, 0x33FF, SYMBOL,
+    0xFE30, 0xFE4F, SYMBOL, 0xFE50, 0xFE6B, SYMBOL,
+    // Combining marks, variation selectors and joiners belong to the preceding word
+    0x0300, 0x036F, ALL | NO_START, 0x1AB0, 0x1AFF, ALL | NO_START, 0x1DC0, 0x1DFF, ALL | NO_START,
+    0x20D0, 0x20FF, ALL | NO_START, 0xFE00, 0xFE0F, ALL | NO_START, 0xFE20, 0xFE2F, ALL | NO_START,
+    0x200C, 0x200D, ALL | NO_START_NEXT
+];
+
+/**
+ * @returns {Uint16Array} UTF-16 code unit -> bits of categories
+ */
+function buildCategoryMap() {
+    var map = new Uint16Array(0x10000);
+    for (var i = 0; i < RANGES.length; i += 3) {
+        for (var code = RANGES[i]; code <= RANGES[i + 1]; code++) {
+            map[code] |= RANGES[i + 2];
+        }
+    }
+    for (var c = 0; c < map.length; c++) {
+        if (map[c] === 0) {
+            map[c] = DEFAULT;
+        }
+    }
+    return map;
+}
+
+/**
+ * @param {number} code_point Code point out of BMP
+ * @returns {number} Bits of categories
+ */
+function getSupplementaryCategory(code_point) {
+    // Emoji modifiers (skin tone)
+    return code_point >= 0x1F3FB && code_point <= 0x1F3FE ? ALL | NO_START : DEFAULT;
+}
+
+/**
+ * Compatibility characters which are different words from normalized ones, such as Ⅲ, radicals and 﨑
+ * @returns {boolean} true if the character should not be normalized
+ */
+function isNormalizationIgnored(code) {
+    return code >= 0x2160 && code <= 0x217F || code >= 0x2E80 && code <= 0x2FD5 ||
+        code === 0x309B || code === 0x309C || code >= 0xF900 && code <= 0xFAD9;
+}
+
+var NOUN = "名詞,普通名詞,一般,*,*,*";
+var NOUN_VERBAL = "名詞,普通名詞,サ変可能,*,*,*";
+var PROPER = "名詞,固有名詞,一般,*,*,*";
+var PERSON = "名詞,固有名詞,人名,一般,*,*";
+var PLACE = "名詞,固有名詞,地名,一般,*,*";
+var INTERJECTION = "感動詞,一般,*,*,*,*";
+var NUMERAL = "名詞,数詞,*,*,*,*";
+var SYMBOL_POS = "補助記号,一般,*,*,*,*";
+
+/**
+ * Behavior for unknown words of each category.
+ * invoke: make unknown words even if there are known words
+ * group: make a word of all successive characters in the same category
+ * length: make words from 1 to this number of characters
+ * words: [left_id and right_id, cost, part of speech]
+ */
+var UNKNOWN_WORDS = [
+    { category: DEFAULT, invoke: false, group: true, length: 0, words: [[5968, 3857, SYMBOL_POS]] },
+    { category: SPACE, invoke: false, group: true, length: 0, words: [[5966, 6056, "空白,*,*,*,*,*"]] },
+    { category: KANJI, invoke: false, group: false, length: 2, words: [
+        [5139, 14657, NOUN], [5129, 17308, NOUN_VERBAL], [4785, 18181, PROPER], [4787, 18086, PERSON], [4791, 19198, PLACE]] },
+    { category: SYMBOL, invoke: true, group: true, length: 0, words: [[5129, 17094, NOUN_VERBAL]] },
+    { category: NUMERIC, invoke: true, group: true, length: 0, words: [[4794, 12450, NUMERAL]] },
+    { category: ALPHA, invoke: true, group: true, length: 0, words: [
+        [5139, 11633, NOUN], [4785, 13620, PROPER], [4787, 14228, PERSON], [4791, 15793, PLACE], [5687, 15246, INTERJECTION]] },
+    { category: HIRAGANA, invoke: false, group: true, length: 2, words: [
+        [5139, 16012, NOUN], [5129, 20012, NOUN_VERBAL], [4785, 18282, PROPER], [4787, 18269, PERSON],
+        [4791, 20474, PLACE], [5687, 17786, INTERJECTION]] },
+    { category: KATAKANA, invoke: true, group: true, length: 2, words: [
+        [5139, 10980, NOUN], [5129, 14802, NOUN_VERBAL], [4785, 13451, PROPER], [4787, 13759, PERSON],
+        [4791, 14554, PLACE], [5687, 15272, INTERJECTION]] },
+    { category: KANJINUMERIC, invoke: false, group: true, length: 0, words: [[4794, 14170, NUMERAL]] },
+    { category: GREEK, invoke: true, group: true, length: 0, words: [
+        [5139, 11051, NOUN], [4785, 13353, PROPER], [4787, 13671, PERSON], [4791, 14862, PLACE]] },
+    { category: CYRILLIC, invoke: true, group: true, length: 0, words: [
+        [5139, 11140, NOUN], [4785, 13174, PROPER], [4787, 13495, PERSON], [4791, 14700, PLACE]] }
+];
+
+// Used where no word can be made by the rules above
+var FALLBACK_WORD = [5968, 3857, SYMBOL_POS];
+
+/**
+ * @returns {Array.<number>} Connection IDs of unknown words
+ */
+function getConnectionIds() {
+    return UNKNOWN_WORDS.reduce(function (words, rule) {
+        return words.concat(rule.words);
+    }, [FALLBACK_WORD]).map(function (word) {
+        return word[0];
+    });
+}
+
+module.exports = {
+    NUMERIC: NUMERIC,
+    ALPHA: ALPHA,
+    KATAKANA: KATAKANA,
+    KANJINUMERIC: KANJINUMERIC,
+    GREEK: GREEK,
+    CYRILLIC: CYRILLIC,
+    ALL: ALL,
+    NO_START: NO_START,
+    NO_START_NEXT: NO_START_NEXT,
+    UNKNOWN_WORDS: UNKNOWN_WORDS,
+    FALLBACK_WORD: FALLBACK_WORD,
+    NOUN: NOUN,
+    NUMERAL: NUMERAL,
+    buildCategoryMap: buildCategoryMap,
+    getSupplementaryCategory: getSupplementaryCategory,
+    isNormalizationIgnored: isNormalizationIgnored,
+    getConnectionIds: getConnectionIds
+};
+
+},{}],30:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var DIGITS = ["ゼロ", "イチ", "ニ", "サン", "ヨン", "ゴ", "ロク", "ナナ", "ハチ", "キュウ"];
+var TENS = ["", "ジュウ", "ヒャク", "セン"];
+var LARGE_UNITS = ["", "マン", "オク", "チョウ"];
+
+// Readings which are not just concatenation of a digit and a unit
+var IRREGULARS = {
+    "イチジュウ": "ジュウ", "イチヒャク": "ヒャク", "イチセン": "セン",
+    "サンヒャク": "サンビャク", "ロクヒャク": "ロッピャク", "ハチヒャク": "ハッピャク",
+    "サンセン": "サンゼン", "ハチセン": "ハッセン"
+};
+
+function readDigits(digits) {
+    return digits.split("").map(function (digit) {
+        return DIGITS[digit];
+    }).join("");
+}
+
+/**
+ * @param {string} digits 1 to 4 digits
+ */
+function readBelowTenThousand(digits) {
+    var reading = "";
+    for (var i = 0; i < digits.length; i++) {
+        var digit = Number(digits.charAt(i));
+        if (digit !== 0) {
+            var part = DIGITS[digit] + TENS[digits.length - 1 - i];
+            reading += IRREGULARS[part] || part;
+        }
+    }
+    return reading;
+}
+
+function readInteger(digits) {
+    if (digits.charAt(0) === "0" || digits.length > 4 * LARGE_UNITS.length) {
+        return readDigits(digits);  // Not a quantity, but a code such as 007
+    }
+    var reading = "";
+    for (var end = digits.length, unit = 0; end > 0; end -= 4, unit++) {
+        var part = readBelowTenThousand(digits.slice(Math.max(end - 4, 0), end));
+        if (part === "") {
+            continue;
+        }
+        if (unit > 0) {
+            part = part.replace(/^セン$/, "イッセン");
+        }
+        if (LARGE_UNITS[unit] === "チョウ") {
+            part = part.replace(/イチ$/, "イッ").replace(/ハチ$/, "ハッ").replace(/ジュウ$/, "ジュッ");
+        }
+        reading = part + LARGE_UNITS[unit] + reading;
+    }
+    return reading;
+}
+
+/**
+ * Get reading of a number. Sound changes by the following counter, such as 10分 (ジュップン), are not considered.
+ * @param {string} number Digits which may have a decimal point, such as "1234.5"
+ * @returns {string} Reading in katakana
+ */
+function readNumber(number) {
+    var parts = number.split(".");
+    if (parts.length === 1) {
+        return readInteger(number);
+    }
+    return (parts[0] === "0" ? "レイ" : readInteger(parts[0])) + "テン" + readDigits(parts[1]);
+}
+
+module.exports = readNumber;
+
+},{}],31:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2824,7 +5390,7 @@ ByteBuffer.prototype.getString = function (index) {
 
 module.exports = ByteBuffer;
 
-},{}],21:[function(require,module,exports){
+},{}],32:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2892,7 +5458,7 @@ IpadicFormatter.prototype.formatUnknownEntry = function (word_id, position, type
 
 module.exports = IpadicFormatter;
 
-},{}],22:[function(require,module,exports){
+},{}],33:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3021,7 +5587,276 @@ SurrogateAwareString.isSurrogatePair = function (ch) {
 
 module.exports = SurrogateAwareString;
 
-},{}],23:[function(require,module,exports){
+},{}],34:[function(require,module,exports){
+/*
+ * Copyright 2014 Takuya Asano
+ * Copyright 2010-2014 Atilika Inc. and contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+// Work area over this size is released after use
+var MAX_RETAINED_SIZE = 1 << 18;
+
+/**
+ * LatticeDecoder finds the minimum cost path without building a lattice of objects.
+ *
+ * Nodes are in typed arrays which are reused for every sentence, and costs are settled while nodes are
+ * appended from left to right. It does not know where words come from. Subclasses look up words and append them:
+ *   _begin(length), then for each position which _isReachable(), _collectPrevious(pos) and _append(...),
+ *   and finally _finish(start, length).
+ *
+ * @param {Int16Array} costs Connection costs. [left_id * right_size + right_id] -> cost
+ * @param {number} right_size Number of right_id
+ * @constructor
+ */
+function LatticeDecoder(costs, right_size) {
+    this.costs = costs;
+    this.right_size = right_size;
+
+    this._allocateNodes(1024);
+    this._allocatePositions(256);
+    this._allocatePrevious(256);
+
+    // Result: path_info[i] is token_info_id if it is not negative, otherwise ~token_info_id of unknown word.
+    // path_start[i] is an index in text. The token ends where the next one starts.
+    this.path_info = [];
+    this.path_start = [];
+}
+
+function resize(array, size) {
+    var resized = new array.constructor(size);
+    resized.set(array);
+    return resized;
+}
+
+// Nodes of the lattice. Index 0 is BOS.
+LatticeDecoder.prototype._allocateNodes = function (size) {
+    this.node_info = new Int32Array(size);  // token_info_id, or ~token_info_id of unknown word
+    this.node_start = new Int32Array(size);
+    this.node_right = new Int32Array(size);  // right_id
+    this.node_prev = new Int32Array(size);  // The best previous node
+    this.node_next = new Int32Array(size);  // The next node which ends at the same position (0: last)
+    this.node_total = new Float64Array(size);  // Total cost. It goes over 32 bits if text is very long.
+};
+
+LatticeDecoder.prototype._growNodes = function (size) {
+    this.node_info = resize(this.node_info, size);
+    this.node_start = resize(this.node_start, size);
+    this.node_right = resize(this.node_right, size);
+    this.node_prev = resize(this.node_prev, size);
+    this.node_next = resize(this.node_next, size);
+    this.node_total = resize(this.node_total, size);
+};
+
+LatticeDecoder.prototype._allocatePositions = function (size) {
+    this.end_head = new Int32Array(size);  // The first node which ends at the position (0: none)
+    this.end_tail = new Int32Array(size);  // The last one
+};
+
+// Nodes which end at the current position
+LatticeDecoder.prototype._allocatePrevious = function (size) {
+    this.prev_node = new Int32Array(size);
+    this.prev_right = new Int32Array(size);
+    this.prev_total = new Float64Array(size);
+    this.prev_count = 0;
+};
+
+/**
+ * Prepare for a sentence
+ * @param {number} length Length of the sentence
+ */
+LatticeDecoder.prototype._begin = function (length) {
+    if (this.end_head.length <= length) {
+        this._allocatePositions(Math.max(length + 1, this.end_head.length * 2));
+    }
+    this.end_head.fill(0, 0, length + 1);
+    this.node_count = 1;
+};
+
+/**
+ * @returns {boolean} false if no word ends at the position, so that no word can start there
+ */
+LatticeDecoder.prototype._isReachable = function (pos) {
+    return pos === 0 || this.end_head[pos] !== 0;
+};
+
+/**
+ * Collect nodes which end at the position
+ */
+LatticeDecoder.prototype._collectPrevious = function (pos) {
+    var count = 0;
+    if (pos === 0) {
+        // BOS
+        this.prev_node[0] = 0;
+        this.prev_right[0] = 0;
+        this.prev_total[0] = 0;
+        count = 1;
+    } else {
+        var node_right = this.node_right;
+        var node_total = this.node_total;
+        var node_next = this.node_next;
+        for (var node = this.end_head[pos]; node !== 0; node = node_next[node]) {
+            if (count === this.prev_node.length) {
+                this.prev_node = resize(this.prev_node, count * 2);
+                this.prev_right = resize(this.prev_right, count * 2);
+                this.prev_total = resize(this.prev_total, count * 2);
+            }
+            this.prev_node[count] = node;
+            this.prev_right[count] = node_right[node];
+            this.prev_total[count] = node_total[node];
+            count++;
+        }
+    }
+    this.prev_count = count;
+};
+
+/**
+ * Append nodes for all words which have the same surface form, and connect them to the best previous nodes
+ * @param {Int32Array} data Packed words. See WordIndex.
+ * @param {number} at Position in data where the number of words is. 0 if there is no word.
+ * @param {number} mask 0 for known words, -1 for unknown words
+ * @param {number} pos Start of the words
+ * @param {number} end End of the words
+ */
+LatticeDecoder.prototype._append = function (data, at, mask, pos, end) {
+    if (at === 0) {
+        return;
+    }
+    var last = at + 3 * data[at];
+    var node = this.node_count;
+    if (node + data[at] > this.node_info.length) {
+        this._growNodes(Math.max(this.node_info.length * 2, node + data[at]));
+    }
+
+    // This is the hottest loop, so fields are held in local variables
+    var node_info = this.node_info;
+    var node_start = this.node_start;
+    var node_right = this.node_right;
+    var node_prev = this.node_prev;
+    var node_next = this.node_next;
+    var node_total = this.node_total;
+    var prev_node = this.prev_node;
+    var prev_right = this.prev_right;
+    var prev_total = this.prev_total;
+    var prev_count = this.prev_count;
+    var costs = this.costs;
+    var right_size = this.right_size;
+
+    if (this.end_head[end] === 0) {
+        this.end_head[end] = node;
+    } else {
+        node_next[this.end_tail[end]] = node;
+    }
+
+    for (var i = at + 1; i <= last; i += 3, node++) {
+        var row = (data[i + 1] & 0xFFFF) * right_size;  // left_id
+        var best = 0;
+        var best_total = Infinity;
+        for (var k = 0; k < prev_count; k++) {
+            var total = prev_total[k] + costs[row + prev_right[k]];
+            if (total < best_total) {  // The former one wins if costs are the same
+                best_total = total;
+                best = k;
+            }
+        }
+        node_info[node] = data[i] ^ mask;
+        node_start[node] = pos;
+        node_right[node] = data[i + 1] >>> 16;
+        node_prev[node] = prev_node[best];
+        node_next[node] = node + 1;
+        node_total[node] = best_total + data[i + 2];
+    }
+    node_next[node - 1] = 0;
+    this.end_tail[end] = node - 1;
+    this.node_count = node;
+};
+
+/**
+ * Settle the best path after all nodes are appended
+ * @param {number} start Start index of the sentence in text
+ * @param {number} length Length of the sentence
+ * @returns {number} Number of tokens
+ */
+LatticeDecoder.prototype._finish = function (start, length) {
+    var path_length = this._backtrack(start, length);
+
+    // Do not keep a large work area for an exceptionally long sentence
+    if (this.node_info.length > MAX_RETAINED_SIZE || this.end_head.length > MAX_RETAINED_SIZE) {
+        this._allocateNodes(1024);
+        this._allocatePositions(256);
+    }
+    return path_length;
+};
+
+/**
+ * Find a word in the lattice of the last sentence
+ * @param {number} pos Start of the word
+ * @param {number} end End of the word
+ * @returns {number|undefined} The best one of words which are exactly at the position, in the same form as path_info.
+ *   undefined if there is none, or if the sentence was so long that its lattice was released.
+ */
+LatticeDecoder.prototype.findNode = function (pos, end) {
+    var info;
+    var best_total = Infinity;
+    for (var node = this.end_head[end]; node !== 0; node = this.node_next[node]) {
+        if (this.node_start[node] === pos && this.node_total[node] < best_total) {
+            best_total = this.node_total[node];
+            info = this.node_info[node];
+        }
+    }
+    return info;
+};
+
+/**
+ * Follow the best path from EOS
+ */
+LatticeDecoder.prototype._backtrack = function (start, length) {
+    if (this.end_head[length] === 0) {
+        return 0;
+    }
+
+    // left_id of EOS is 0
+    this._collectPrevious(length);
+    var tail = 0;
+    var best_total = Infinity;
+    for (var k = 0; k < this.prev_count; k++) {
+        var total = this.prev_total[k] + this.costs[this.prev_right[k]];
+        if (total < best_total) {
+            best_total = total;
+            tail = this.prev_node[k];
+        }
+    }
+
+    var node;
+    var count = 0;
+    for (node = tail; node !== 0; node = this.node_prev[node]) {
+        count++;
+    }
+    var i = count;
+    for (node = tail; node !== 0; node = this.node_prev[node]) {
+        i--;
+        this.path_info[i] = this.node_info[node];
+        this.path_start[i] = start + this.node_start[node];
+    }
+    return count;
+};
+
+module.exports = LatticeDecoder;
+
+},{}],35:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3124,7 +5959,7 @@ ViterbiBuilder.prototype._append = function (lattice, index, key, pos, surface_f
 
 module.exports = ViterbiBuilder;
 
-},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":22,"./ViterbiLattice":25,"./ViterbiNode":26}],24:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":33,"./ViterbiLattice":37,"./ViterbiNode":38}],36:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3146,23 +5981,21 @@ module.exports = ViterbiBuilder;
 "use strict";
 
 var PrefixMatcher = require("../dict/PrefixMatcher");
+var LatticeDecoder = require("./LatticeDecoder");
 
 // Class of the latter half of a surrogate pair
 var CONTINUATION = 255;
 
-// Work area over this size is released after use
-var MAX_RETAINED_SIZE = 1 << 18;
-
 /**
- * ViterbiDecoder finds the minimum cost path without building a lattice of objects.
- *
- * It gives the same result as ViterbiBuilder + ViterbiSearcher, but nodes are in typed arrays
- * which are reused for every sentence, and costs are settled while scanning the text just once.
+ * ViterbiDecoder finds the minimum cost path with a dictionary of MeCab format.
+ * It gives the same result as ViterbiBuilder + ViterbiSearcher.
  *
  * @param {DynamicDictionaries} dic
  * @constructor
  */
 function ViterbiDecoder(dic) {
+    LatticeDecoder.call(this, transpose(dic.connection_costs), dic.connection_costs.forward_dimension);
+
     var char_def = dic.unknown_dictionary.character_definition;
     var classes = char_def.invoke_definition_map.map;
 
@@ -3179,19 +6012,10 @@ function ViterbiDecoder(dic) {
         this.is_always_invoke[i] = classes[i].is_always_invoke ? 1 : 0;
         this.is_grouping[i] = classes[i].is_grouping ? 1 : 0;
     }
-
-    this.right_size = dic.connection_costs.forward_dimension;
-    this.costs = transpose(dic.connection_costs);
-
-    this._allocateNodes(1024);
-    this._allocatePositions(256);
-    this._allocatePrevious(256);
-
-    // Result of decode()
-    this.path_info = [];
-    this.path_start = [];
     this.has_pair = false;
 }
+
+ViterbiDecoder.prototype = Object.create(LatticeDecoder.prototype);
 
 /**
  * Transpose connection costs, because costs are compared among previous nodes for each left_id
@@ -3211,51 +6035,13 @@ function transpose(connection_costs) {
     return transposed;
 }
 
-function resize(array, size) {
-    var resized = new array.constructor(size);
-    resized.set(array);
-    return resized;
-}
-
-// Nodes of the lattice. Index 0 is BOS.
-ViterbiDecoder.prototype._allocateNodes = function (size) {
-    this.node_info = new Int32Array(size);  // token_info_id, or ~token_info_id of unknown word
-    this.node_start = new Int32Array(size);
-    this.node_right = new Int32Array(size);  // right_id
-    this.node_prev = new Int32Array(size);  // The best previous node
-    this.node_next = new Int32Array(size);  // The next node which ends at the same position (0: last)
-    this.node_total = new Float64Array(size);  // Total cost. It goes over 32 bits if text is very long.
-};
-
-ViterbiDecoder.prototype._growNodes = function (size) {
-    this.node_info = resize(this.node_info, size);
-    this.node_start = resize(this.node_start, size);
-    this.node_right = resize(this.node_right, size);
-    this.node_prev = resize(this.node_prev, size);
-    this.node_next = resize(this.node_next, size);
-    this.node_total = resize(this.node_total, size);
-};
-
 ViterbiDecoder.prototype._allocatePositions = function (size) {
-    this.end_head = new Int32Array(size);  // The first node which ends at the position (0: none)
-    this.end_tail = new Int32Array(size);  // The last one
+    LatticeDecoder.prototype._allocatePositions.call(this, size);
     this.char_class = new Uint8Array(size);
 };
 
-// Nodes which end at the current position
-ViterbiDecoder.prototype._allocatePrevious = function (size) {
-    this.prev_node = new Int32Array(size);
-    this.prev_right = new Int32Array(size);
-    this.prev_total = new Float64Array(size);
-    this.prev_count = 0;
-};
-
 /**
- * Find the best path for a sentence.
- *
- * The path is stored in path_info and path_start:
- * path_info[i] is token_info_id if it is not negative, otherwise ~token_info_id of unknown word.
- * path_start[i] is an index in text. The token ends where the next one starts.
+ * Find the best path for a sentence. The path is stored in path_info and path_start.
  *
  * @param {string} text
  * @param {number} start Start index of the sentence in text
@@ -3267,46 +6053,35 @@ ViterbiDecoder.prototype.decode = function (text, start, end) {
     if (length <= 0) {
         return 0;
     }
-    if (this.end_head.length <= length) {
-        this._allocatePositions(Math.max(length + 1, this.end_head.length * 2));
-    }
+    this._begin(length);
     this._classify(text, start, length);
 
     var matcher = this.matcher;
     var char_class = this.char_class;
-    var end_head = this.end_head;
+    var known_index = this.known_index;
+    var unknown_index = this.unknown_index;
 
-    end_head.fill(0, 0, length + 1);
-    this.node_count = 1;
     this.run_class = -1;
     this.run_end = 0;
 
     for (var pos = 0; pos < length; pos++) {
-        if (pos !== 0 && end_head[pos] === 0) {
-            continue;  // No word ends here, so no word can start
+        if (!this._isReachable(pos)) {
+            continue;
         }
         this._collectPrevious(pos);
 
         var count = matcher.search(text, start + pos, end);
         for (var i = 0; i < count; i++) {
-            this._append(this.known_index, matcher.trie_ids[i], 0, pos, matcher.ends[i] - start);
+            this._append(known_index.data, known_index.find(matcher.trie_ids[i]), 0, pos, matcher.ends[i] - start);
         }
 
         // Unknown word processing
         var class_id = char_class[pos];
         if (count === 0 || this.is_always_invoke[class_id] === 1) {
-            this._append(this.unknown_index, class_id, -1, pos, this._findUnknownEnd(pos, length));
+            this._append(unknown_index.data, unknown_index.find(class_id), -1, pos, this._findUnknownEnd(pos, length));
         }
     }
-
-    var path_length = this._backtrack(start, length);
-
-    // Do not keep a large work area for an exceptionally long sentence
-    if (this.node_info.length > MAX_RETAINED_SIZE || this.end_head.length > MAX_RETAINED_SIZE) {
-        this._allocateNodes(1024);
-        this._allocatePositions(256);
-    }
-    return path_length;
+    return this._finish(start, length);
 };
 
 /**
@@ -3355,136 +6130,9 @@ ViterbiDecoder.prototype._findUnknownEnd = function (pos, length) {
     return this.run_end;
 };
 
-/**
- * Collect nodes which end at the position
- */
-ViterbiDecoder.prototype._collectPrevious = function (pos) {
-    var count = 0;
-    if (pos === 0) {
-        // BOS
-        this.prev_node[0] = 0;
-        this.prev_right[0] = 0;
-        this.prev_total[0] = 0;
-        count = 1;
-    } else {
-        var node_right = this.node_right;
-        var node_total = this.node_total;
-        var node_next = this.node_next;
-        for (var node = this.end_head[pos]; node !== 0; node = node_next[node]) {
-            if (count === this.prev_node.length) {
-                this.prev_node = resize(this.prev_node, count * 2);
-                this.prev_right = resize(this.prev_right, count * 2);
-                this.prev_total = resize(this.prev_total, count * 2);
-            }
-            this.prev_node[count] = node;
-            this.prev_right[count] = node_right[node];
-            this.prev_total[count] = node_total[node];
-            count++;
-        }
-    }
-    this.prev_count = count;
-};
-
-/**
- * Append nodes for all words which have the same surface form, and connect them to the best previous nodes
- * @param {WordIndex} index
- * @param {number} key trie_id or class_id
- * @param {number} mask 0 for known words, -1 for unknown words
- * @param {number} pos Start of the words
- * @param {number} end End of the words
- */
-ViterbiDecoder.prototype._append = function (index, key, mask, pos, end) {
-    var at = index.find(key);
-    if (at === 0) {
-        return;
-    }
-    var data = index.data;
-    var last = at + 3 * data[at];
-    var node = this.node_count;
-    if (node + data[at] > this.node_info.length) {
-        this._growNodes(Math.max(this.node_info.length * 2, node + data[at]));
-    }
-
-    // This is the hottest loop, so fields are held in local variables
-    var node_info = this.node_info;
-    var node_start = this.node_start;
-    var node_right = this.node_right;
-    var node_prev = this.node_prev;
-    var node_next = this.node_next;
-    var node_total = this.node_total;
-    var prev_node = this.prev_node;
-    var prev_right = this.prev_right;
-    var prev_total = this.prev_total;
-    var prev_count = this.prev_count;
-    var costs = this.costs;
-    var right_size = this.right_size;
-
-    if (this.end_head[end] === 0) {
-        this.end_head[end] = node;
-    } else {
-        node_next[this.end_tail[end]] = node;
-    }
-
-    for (var i = at + 1; i <= last; i += 3, node++) {
-        var row = (data[i + 1] & 0xFFFF) * right_size;  // left_id
-        var best = 0;
-        var best_total = Infinity;
-        for (var k = 0; k < prev_count; k++) {
-            var total = prev_total[k] + costs[row + prev_right[k]];
-            if (total < best_total) {  // The former one wins if costs are the same
-                best_total = total;
-                best = k;
-            }
-        }
-        node_info[node] = data[i] ^ mask;
-        node_start[node] = pos;
-        node_right[node] = data[i + 1] >>> 16;
-        node_prev[node] = prev_node[best];
-        node_next[node] = node + 1;
-        node_total[node] = best_total + data[i + 2];
-    }
-    node_next[node - 1] = 0;
-    this.end_tail[end] = node - 1;
-    this.node_count = node;
-};
-
-/**
- * Follow the best path from EOS
- */
-ViterbiDecoder.prototype._backtrack = function (start, length) {
-    if (this.end_head[length] === 0) {
-        return 0;
-    }
-
-    // left_id of EOS is 0
-    this._collectPrevious(length);
-    var tail = 0;
-    var best_total = Infinity;
-    for (var k = 0; k < this.prev_count; k++) {
-        var total = this.prev_total[k] + this.costs[this.prev_right[k]];
-        if (total < best_total) {
-            best_total = total;
-            tail = this.prev_node[k];
-        }
-    }
-
-    var node;
-    var count = 0;
-    for (node = tail; node !== 0; node = this.node_prev[node]) {
-        count++;
-    }
-    var i = count;
-    for (node = tail; node !== 0; node = this.node_prev[node]) {
-        i--;
-        this.path_info[i] = this.node_info[node];
-        this.path_start[i] = start + this.node_start[node];
-    }
-    return count;
-};
-
 module.exports = ViterbiDecoder;
 
-},{"../dict/PrefixMatcher":10}],25:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"./LatticeDecoder":34}],37:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3547,7 +6195,7 @@ ViterbiLattice.prototype.appendEos = function () {
 
 module.exports = ViterbiLattice;
 
-},{"./ViterbiNode":26}],26:[function(require,module,exports){
+},{"./ViterbiNode":38}],38:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3608,7 +6256,7 @@ module.exports = ViterbiNode;
 module.exports.NODE_TYPE = NODE_TYPE;
 module.exports.MAX_COST = MAX_COST;
 
-},{}],27:[function(require,module,exports){
+},{}],39:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3731,5 +6379,5 @@ ViterbiSearcher.prototype.backward = function (lattice) {
 
 module.exports = ViterbiSearcher;
 
-},{"./ViterbiNode":26}]},{},[17])(17)
+},{"./ViterbiNode":38}]},{},[17])(17)
 });
