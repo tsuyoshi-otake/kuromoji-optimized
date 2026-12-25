@@ -71,7 +71,7 @@ function readInteger(digits) {
 
 /**
  * Get reading of a number. Sound changes by the following counter, such as 10分 (ジュップン), are not considered.
- * See readDay for 日.
+ * See readCounter, and readDay for 日.
  * @param {string} number Digits which may have a decimal point, such as "1234.5"
  * @returns {string} Reading in katakana
  */

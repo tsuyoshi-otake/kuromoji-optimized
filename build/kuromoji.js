@@ -984,7 +984,7 @@ Tokenizer.prototype.getLattice = function (text) {
 
 module.exports = Tokenizer;
 
-},{"./util/IpadicFormatter":33,"./viterbi/ViterbiBuilder":36,"./viterbi/ViterbiDecoder":37,"./viterbi/ViterbiNode":39,"./viterbi/ViterbiSearcher":40}],4:[function(require,module,exports){
+},{"./util/IpadicFormatter":35,"./viterbi/ViterbiBuilder":38,"./viterbi/ViterbiDecoder":39,"./viterbi/ViterbiNode":41,"./viterbi/ViterbiSearcher":42}],4:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1564,7 +1564,7 @@ InvokeDefinitionMap.prototype.toBuffer = function () {
 
 module.exports = InvokeDefinitionMap;
 
-},{"../util/ByteBuffer":32,"./CharacterClass":5}],10:[function(require,module,exports){
+},{"../util/ByteBuffer":34,"./CharacterClass":5}],10:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1962,7 +1962,7 @@ TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
 
 module.exports = TokenInfoDictionary;
 
-},{"../util/ByteBuffer":32,"./WordIndex":13}],12:[function(require,module,exports){
+},{"../util/ByteBuffer":34,"./WordIndex":13}],12:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3592,7 +3592,7 @@ SudachiDecoder.prototype._appendUnknownWords = function (input, pos, has_words) 
 
 module.exports = SudachiDecoder;
 
-},{"../viterbi/LatticeDecoder":35,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
+},{"../viterbi/LatticeDecoder":37,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4786,7 +4786,7 @@ var SudachiInput = require("./SudachiInput");
 var SudachiDecoder = require("./SudachiDecoder");
 var PathRewriter = require("./PathRewriter");
 var readNumber = require("./readNumber");
-var readDay = require("./readDay");
+var correctReadings = require("./correctReadings");
 var PathWord = PathRewriter.PathWord;
 
 // Longer text is analyzed in parts to save memory
@@ -4897,7 +4897,7 @@ SudachiTokenizer.prototype._tokenizeRange = function (text, start, end, position
         tokens.push(this._format(word, surface_form, position));
         position += countCharacters(surface_form);
     }
-    correctDayReadings(tokens, first);
+    correctReadings(tokens, first);
     return position;
 };
 
@@ -4954,31 +4954,6 @@ SudachiTokenizer.prototype._format = function (word, surface_form, position) {
 };
 
 /**
- * Readings of a number and 日 after it depend on each other, but those in the dictionary are chosen separately by costs,
- * such as ニ/ニチ for 2日 and ニジュウナナ/カ for 27日. Only readings are corrected here.
- * @param {Array} tokens
- * @param {number} first Index of the first token to correct
- */
-function correctDayReadings(tokens, first) {
-    for (var i = first + 1; i < tokens.length; i++) {
-        var form = tokens[i].normalized_form;
-        if (form !== "日" && form !== "日間") {
-            continue;
-        }
-        var suffix = form === "日" ? "" : "カン";
-        var number = tokens[i - 1];
-        if (number.pos_detail_1 !== "数詞" || !INTEGER_OR_DECIMAL.test(number.normalized_form) ||
-            tokens[i].reading !== "ニチ" + suffix && tokens[i].reading !== "カ" + suffix) {
-            continue;
-        }
-        var is_ordinal = i - 1 > first && tokens[i - 2].surface_form === "第";  // 第2日 is ダイニニチ
-        var readings = is_ordinal ? [readNumber(number.normalized_form), "ニチ"] : readDay(number.normalized_form);
-        number.reading = readings[0];
-        tokens[i].reading = readings[1] + suffix;
-    }
-}
-
-/**
  * Count characters, regarding a surrogate pair as one character
  */
 function countCharacters(string) {
@@ -4995,7 +4970,7 @@ function countCharacters(string) {
 
 module.exports = SudachiTokenizer;
 
-},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./readDay":30,"./readNumber":31}],29:[function(require,module,exports){
+},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./correctReadings":30,"./readNumber":33}],29:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5200,6 +5175,423 @@ module.exports = {
 
 "use strict";
 
+
+var readNumber = require("./readNumber");
+var readDay = require("./readDay");
+var readCounter = require("./readCounter");
+
+// The dictionary chooses a reading by costs, which do not know most of the words around it. This corrects readings which
+// depend on them. Only `reading` is changed. The others, such as word_id, are those of the word which was chosen by costs.
+
+var INTEGER_OR_DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
+// Normalized forms of numbers in words of the dictionary, such as 一 of 一回
+var KANJI_NUMBERS = new Map([["一", "1"], ["二", "2"], ["三", "3"], ["四", "4"], ["五", "5"], ["六", "6"], ["七", "7"], ["八", "8"],
+    ["九", "9"], ["十", "10"], ["百", "100"], ["千", "1000"]]);
+
+// Numbers which are one word with the counter, and have a wrong reading or that of a name. [surface form, wrong, correct]
+var NUMBER_WORDS = new Map([
+    ["一回", ["イチカイ", "イッカイ"]], ["一区", ["イチク", "イック"]], ["一章", ["カズアキ", "イッショウ"]], ["一世", ["カズヨ", "イッセイ"]],
+    ["三本", ["ミモト", "サンボン"]], ["三軒", ["ミノキ", "サンゲン"]], ["数本", ["カズモト", "スウホン"]], ["数人", ["カズヒト", "スウニン"]]
+]);
+
+// Readings of a digit which are only for a few counters. correctCounter() gives them where they are right.
+var ONLY_FOR_DAYS = new Set(["フツ", "ミッ", "ヨッ", "イツ", "ムイ", "ナノ", "ヨウ", "ココノ"]);
+var ONLY_FOR_MONTHS_AND_HOURS = new Set(["シ", "シチ"]);
+
+// 今 before them is not イマ but コン
+var PERIODS = new Set(["回", "度", "年度", "期", "季", "春", "夏", "秋", "冬", "次", "作", "節", "後", "学期", "世紀", "場所", "国会", "大会",
+    "公演", "シーズン", "クール"]);
+
+// 中 after them is ジュウ. It is チュウ after most of the others, such as 今週 and 会議
+var WHOLE = new Set(["今日", "本日", "明日", "世界", "日本", "学校", "部屋", "身体", "町", "村"]);
+
+var AFTER_NANI = new Set(["を", "が", "も", "は", "に", "か", "から", "まで", "より", "やら"]);
+var SENTENCE_END = /^[。？！?!]/;
+
+function isParticle(token, surface_forms) {
+    return token !== undefined && token.pos === "助詞" && surface_forms.indexOf(token.surface_form) >= 0;
+}
+
+/**
+ * @returns {string|undefined} Digits such as "10" for 10 and 十, or undefined if it is not such a number
+ */
+function getDigits(token) {
+    if (token === undefined || token.pos_detail_1 !== "数詞") {
+        return undefined;
+    }
+    var normalized_form = token.normalized_form;
+    if (INTEGER_OR_DECIMAL.test(normalized_form)) {
+        return normalized_form;
+    }
+    return token.surface_form === normalized_form ? KANJI_NUMBERS.get(normalized_form) : undefined;  // Not ぷた of まっぷたつ
+}
+
+function isDigits(token) {
+    return getDigits(token) !== undefined;
+}
+
+function isPersonName(token) {
+    return token !== undefined && token.pos_detail_1 === "固有名詞" && token.pos_detail_2 === "人名";
+}
+
+/**
+ * Is it a word which makes a compound word with the noun after it? Neither a number, a counter nor an adverbial noun (今日) does.
+ */
+function isModifier(token) {
+    return token !== undefined && (token.pos === "名詞" || token.pos === "接尾辞") && token.pos_detail_1 !== "数詞" &&
+        !/^(助数詞|助数詞可能|副詞可能)$/.test(token.pos_detail_2);
+}
+
+/**
+ * Is it a word such as 忙しい which modifies the noun after it?
+ */
+function isAttributive(token) {
+    return token !== undefined && /^(形容詞|動詞|助動詞)$/.test(token.pos) && /^(連体形|終止形)/.test(token.conjugated_form);
+}
+
+/**
+ * Does 中 make a word with it, such as 中小? ご対応 and 対応 after お忙しい中 do not.
+ */
+function isCompound(next) {
+    return next !== undefined && (next.pos === "名詞" && next.pos_detail_2 !== "サ変可能" ||
+        next.pos === "接頭辞" && next.normalized_form !== "御");
+}
+
+// Surface form -> function (token, previous, next, after_next, before_previous) which gets the reading by words before and
+// after it, or undefined to leave it as it is
+var RULES = new Map([
+    ["何", function (token, previous, next, after_next) {
+        var is_nani = next === undefined || next.pos === "動詞" || SENTENCE_END.test(next.surface_form) ||
+            next.pos === "助詞" && AFTER_NANI.has(next.surface_form) ||
+            next.surface_form === "一" && after_next !== undefined && after_next.surface_form === "つ";
+        return is_nani ? "ナニ" : undefined;
+    }],
+    ["何時", function (token, previous, next, after_next) {
+        if (isParticle(next, ["も", "し", "しか", "でも"]) || isParticle(next, ["まで", "で"]) && isParticle(after_next, ["も"]) ||
+            isParticle(next, ["の"]) && after_next !== undefined && after_next.surface_form === "間") {
+            return "イツ";
+        }
+        return isParticle(next, ["か"]) ? undefined : "ナンジ";  // Both イツカ and ナンジカ are possible
+    }],
+    ["今", function (token, previous, next) {
+        return next !== undefined && PERIODS.has(next.surface_form) ? "コン" : "イマ";
+    }],
+    ["今日", function (token, previous, next) {
+        var is_either = next === undefined || next.pos === "助詞" || next.pos === "補助記号" || next.surface_form === "的";
+        return is_either ? undefined : "キョウ";
+    }],
+    ["中", function (token, previous, next, after_next, before_previous) {
+        var is_whole = previous !== undefined && (WHOLE.has(previous.surface_form) ||
+            /^[日年晩]$/.test(previous.surface_form) && getDigits(before_previous) === "1");
+        return is_whole ? "ジュウ" : isAttributive(previous) && !isCompound(next) ? "ナカ" : undefined;
+    }],
+    ["後", function (token, previous, next) {
+        if (previous === undefined || previous.pos !== "連体詞") {
+            return undefined;
+        }
+        if (previous.surface_form === "この" || previous.surface_form === "あの") {
+            return "アト";
+        }
+        return previous.surface_form === "その" && !isParticle(next, ["で", "に", "から"]) ? "ゴ" : undefined;
+    }],
+    ["他", function (token, previous, next) {
+        var is_sonota = previous !== undefined && previous.surface_form === "その";
+        var is_hoka = next !== undefined && (next.pos === "助詞" && next.surface_form !== "を" || /^[、,]$/.test(next.surface_form));
+        return is_hoka && !is_sonota ? "ホカ" : undefined;
+    }],
+    ["会社", function (token, previous) {
+        return isModifier(previous) ? "ガイシャ" : undefined;
+    }],
+    ["川", function (token, previous) {
+        return isModifier(previous) ? "ガワ" : undefined;
+    }],
+    ["通り", function (token, previous) {
+        var is_adverbial = previous !== undefined && previous.pos_detail_2 === "副詞可能";  // いつも通り
+        return isModifier(previous) || is_adverbial || isParticle(previous, ["まで"]) ? "ドオリ" : undefined;
+    }],
+    ["人", function (token, previous) {
+        return previous !== undefined && previous.pos_detail_2 === "地名" ? "ジン" : undefined;
+    }],
+    ["組", function (token, previous) {
+        return isPersonName(previous) ? "グミ" : undefined;
+    }],
+    ["付", readDated],
+    ["付け", readDated]
+]);
+
+// Most words are neither of the above nor a number. Their first character tells it without looking up the whole word.
+var RULE_CHARACTERS = new Set(Array.from(RULES.keys()).concat(Array.from(NUMBER_WORDS.keys())).map(getFirstCharacter));
+var NUMBER_CHARACTERS = new Set(["何", "数", "十", "百", "千", "万", "億", "兆"].map(getFirstCharacter));
+
+function getFirstCharacter(word) {
+    return word.charCodeAt(0);
+}
+
+/**
+ * 付 and 付け of 5日付け, but not of the verb 付ける
+ */
+function readDated(token, previous) {
+    var is_date = previous !== undefined && (/^助数詞/.test(previous.pos_detail_2) && /^[年月日]$/.test(previous.surface_form) ||
+        /^[本昨即同前翌当]日$/.test(previous.surface_form));
+    return is_date && token.pos !== "動詞" ? "ヅケ" : undefined;
+}
+
+function correctNumberWord(token, previous, next) {
+    var readings = NUMBER_WORDS.get(token.surface_form);
+    var is_name = isPersonName(previous) || next !== undefined && /^(さん|様|氏|君|ちゃん)$/.test(next.surface_form);
+    if (readings !== undefined && readings[0] === token.reading && !is_name) {
+        token.reading = readings[1];
+    }
+}
+
+/**
+ * 2羽 is not フツ / ワ, and 7台 is ナナ / ダイ. But シチ is right in other words, such as 七変化.
+ */
+function correctDigit(token, digits, next) {
+    var is_before_counter = next !== undefined && /^助数詞/.test(next.pos_detail_2);
+    if (digits.length === 1 && (ONLY_FOR_DAYS.has(token.reading) ||
+        is_before_counter && ONLY_FOR_MONTHS_AND_HOURS.has(token.reading))) {
+        token.reading = readNumber(digits);
+    }
+}
+
+/**
+ * Readings of a number and the counter after it depend on each other, but they are chosen separately by costs,
+ * such as ジュウ / フン for 10分 and ニ / ニチ for 2日
+ */
+function correctCounter(number, token, before_number, next, after_next) {
+    var digits = getDigits(number);
+    var counter = token.normalized_form;
+    var readings;
+    if (token.pos !== "名詞" && token.pos !== "接尾辞" || token.surface_form === "ら") {  // ら is 等 in normalized form
+        return;
+    }
+    if (counter === "日" || counter === "日間") {
+        readings = digits && readDayOrOrdinal(digits, token, before_number);
+    } else if (counter === "分" && digits !== undefined && isParticle(next, ["の"]) && isDigits(after_next)) {
+        readings = [number.reading, "ブン"];  // 3分の1
+    } else if (counter === "分" && /^[二三四]$/.test(number.surface_form) && next !== undefined && next.normalized_form === "為る") {
+        readings = undefined;  // 二分する
+    } else if (counter === "対" && isDigits(next)) {
+        readings = [number.reading.replace(/ジュウ$/, "ジュッ"), "タイ"];  // 10対1
+    } else if (counter === "対" && next !== undefined && next.pos !== "助詞") {
+        readings = undefined;  // 1対多
+    } else {
+        readings = readCounter(digits || number.surface_form, counter);
+    }
+    if (readings !== undefined) {
+        number.reading = readings[0];
+        token.reading = readings[1];
+    }
+}
+
+function readDayOrOrdinal(digits, token, before_number) {
+    var suffix = token.normalized_form === "日" ? "" : "カン";
+    if (token.reading !== "ニチ" + suffix && token.reading !== "カ" + suffix) {
+        return undefined;
+    }
+    var is_ordinal = before_number !== undefined && before_number.surface_form === "第";  // 第2日 is ダイニニチ
+    var readings = is_ordinal ? [readNumber(digits), "ニチ"] : readDay(digits);
+    return [readings[0], readings[1] + suffix];
+}
+
+/**
+ * Correct readings which depend on the words before and after them
+ * @param {Array} tokens Tokens of SudachiTokenizer
+ * @param {number} first Index of the first token to correct. The preceding ones are neither changed nor considered
+ */
+function correctReadings(tokens, first) {
+    var is_after_digits = false;
+    var is_after_number = false;
+    for (var i = first; i < tokens.length; i++) {
+        var token = tokens[i];
+        var previous = i > first ? tokens[i - 1] : undefined;
+        var before_previous = i > first + 1 ? tokens[i - 2] : undefined;
+        var digits = getDigits(token);
+        var first_character = token.surface_form.charCodeAt(0);
+        if (is_after_number) {
+            correctCounter(previous, token, before_previous, tokens[i + 1], tokens[i + 2]);
+        }
+        if (digits !== undefined) {
+            correctDigit(token, digits, tokens[i + 1]);
+        } else if (RULE_CHARACTERS.has(first_character)) {
+            correctNumberWord(token, previous, tokens[i + 1]);
+            var rule = is_after_digits ? undefined : RULES.get(token.surface_form);
+            var reading = rule && rule(token, previous, tokens[i + 1], tokens[i + 2], before_previous);
+            token.reading = reading || token.reading;
+        }
+        is_after_digits = digits !== undefined;
+        is_after_number = is_after_digits || NUMBER_CHARACTERS.has(first_character);
+    }
+}
+
+module.exports = correctReadings;
+
+},{"./readCounter":31,"./readDay":32,"./readNumber":33}],31:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+var readNumber = require("./readNumber");
+
+// Counters by how the end of a number changes before them. Keys are normalized forms, so 箇月 is also for ヶ月 and か月.
+var K_COUNTERS = {  // イッ, ロッ, ハッ, ジュッ, ヒャッ
+    "回": "カイ", "階": "カイ", "課": "カ", "巻": "カン", "機": "キ", "期": "キ", "基": "キ", "脚": "キャク", "球": "キュウ", "級": "キュウ",
+    "曲": "キョク", "局": "キョク", "句": "ク", "区": "ク", "軒": "ケン", "件": "ケン", "県": "ケン", "個": "コ", "校": "コウ",
+    "箇月": "カゲツ", "箇所": "カショ", "箇国": "カコク"
+};
+var S_T_COUNTERS = {  // イッ, ハッ, ジュッ
+    "歳": "サイ", "作": "サク", "冊": "サツ", "社": "シャ", "車線": "シャセン", "周": "シュウ", "集": "シュウ", "周年": "シュウネン", "週": "シュウ", "週間": "シュウカン", "種": "シュ",
+    "種類": "シュルイ", "章": "ショウ", "勝": "ショウ", "審": "シン", "世": "セイ", "世紀": "セイキ", "席": "セキ", "隻": "セキ",
+    "節": "セツ", "戦": "セン", "銭": "セン", "足": "ソク", "体": "タイ", "着": "チャク", "丁": "チョウ", "丁目": "チョウメ",
+    "対": "ツイ", "通": "ツウ", "店": "テン", "点": "テン", "店舗": "テンポ", "等": "トウ", "頭": "トウ"
+};
+// イッ, ロッ, ハッ, ジュッ, ヒャッ. The counter also changes after them (パ), and after ン (the second reading here).
+var H_COUNTERS = {
+    "本": ["ホン", "ボン"], "匹": ["ヒキ", "ビキ"], "杯": ["ハイ", "バイ"], "票": ["ヒョウ", "ビョウ"],
+    "分": ["フン", "プン"], "分間": ["フンカン", "プンカン"], "泊": ["ハク", "パク"], "敗": ["ハイ", "パイ"], "発": ["ハツ", "パツ"], "歩": ["ホ", "ポ"], "編": ["ヘン", "ペン"],
+    "品": ["ヒン", "ピン"], "版": ["ハン", "パン"]
+};
+// No change, but the dictionary often chooses another reading, such as ハナシ and コウ
+var PLAIN_COUNTERS = { "話": "ワ", "羽": "ワ", "口": "クチ" };
+// Changes only after サン and 何
+var VOICED_AFTER_THREE = { "階": "ガイ", "軒": "ゲン" };
+
+// Counters which only a few numbers change before. The other numbers are left to the dictionary.
+var LAST_DIGITS = {
+    "年": ["ネン", { "4": "ヨ" }], "年間": ["ネンカン", { "4": "ヨ" }], "年度": ["ネンド", { "4": "ヨ" }], "人": ["ニン", { "4": "ヨ" }],
+    "時": ["ジ", { "4": "ヨ", "7": "シチ", "9": "ク" }], "時間": ["ジカン", { "4": "ヨ", "7": "シチ", "9": "ク" }]
+};
+var WHOLE_NUMBERS = {
+    "月": ["ガツ", { "4": "シ", "7": "シチ", "9": "ク" }],
+    "つ": ["ツ", { "1": "ヒト", "2": "フタ", "3": "ミッ", "4": "ヨッ", "5": "イツ", "6": "ムッ", "7": "ナナ", "8": "ヤッ", "9": "ココノ" }]
+};
+[["皿", "サラ"], ["箱", "ハコ"], ["袋", "フクロ"], ["粒", "ツブ"], ["束", "タバ"], ["切れ", "キレ"], ["晩", "バン"], ["口", "クチ"],
+    ["部屋", "ヘヤ"], ["株", "カブ"], ["桁", "ケタ"], ["通り", "トオリ"]].forEach(function (counter) {
+    WHOLE_NUMBERS[counter[0]] = [counter[1], { "1": "ヒト", "2": "フタ" }];
+});
+
+// Numbers which are not digits, such as 何, 数十 and 万 (which follows 数 as a separate word)
+var INDEFINITE_NUMBER = /^([何数]?)([十百千万億兆]?)$/;
+var PREFIXES = { "": "", "何": "ナン", "数": "スウ" };
+var UNITS = { "": "", "十": "ジュウ", "百": "ヒャク", "千": "セン", "万": "マン", "億": "オク", "兆": "チョウ" };
+
+var SEMI_VOICED = { "ハ": "パ", "ヒ": "ピ", "フ": "プ", "ヘ": "ペ", "ホ": "ポ" };
+
+function has(table, key) {
+    return Object.prototype.hasOwnProperty.call(table, key);
+}
+
+/**
+ * @returns {string|undefined} Reading of a number without a counter, or undefined if it is not a number
+ */
+function readNumberAlone(number) {
+    if (/^[0-9]+(\.[0-9]+)?$/.test(number)) {
+        return readNumber(number);
+    }
+    var parts = INDEFINITE_NUMBER.exec(number);
+    if (parts === null || number === "") {
+        return undefined;
+    }
+    var reading = PREFIXES[parts[1]] + UNITS[parts[2]];
+    return reading.replace("ナンヒャク", "ナンビャク").replace("ナンセン", "ナンゼン");
+}
+
+/**
+ * The end of a number becomes ッ, such as イチ -> イッ
+ */
+function shorten(number_reading, is_before_k_or_h) {
+    var shortened = number_reading.replace(/イチ$/, "イッ").replace(/ハチ$/, "ハッ").replace(/ジュウ$/, "ジュッ");
+    return is_before_k_or_h ? shortened.replace(/ロク$/, "ロッ").replace(/([ヒビピ]ャ)ク$/, "$1ッ") : shortened;
+}
+
+function readBeforeH(number_reading, counter) {
+    var readings = H_COUNTERS[counter];
+    var shortened = shorten(number_reading, true);
+    if (shortened !== number_reading) {
+        return [shortened, SEMI_VOICED[readings[0].charAt(0)] + readings[0].slice(1)];
+    }
+    var is_after_n = /ン$/.test(number_reading) && !/ヨン$/.test(number_reading) || /^分/.test(counter) && /ヨン$/.test(number_reading);
+    return [number_reading, readings[is_after_n ? 1 : 0]];
+}
+
+function readFewNumbers(number, counter) {
+    var item;
+    if (has(LAST_DIGITS, counter) && /^[0-9]+$/.test(number)) {
+        item = LAST_DIGITS[counter];
+        var last_digit = number.slice(-1);
+        return has(item[1], last_digit) ? [readNumber(number).replace(/(ヨン|ナナ|キュウ)$/, item[1][last_digit]), item[0]] : undefined;
+    }
+    if (has(WHOLE_NUMBERS, counter) && has(WHOLE_NUMBERS[counter][1], number)) {
+        item = WHOLE_NUMBERS[counter];
+        return [item[1][number], item[0]];
+    }
+    return undefined;
+}
+
+/**
+ * Get readings of a number and the counter after it, which depend on each other, such as ジュッ / プン for 10分.
+ * See readDay for 日.
+ * @param {string} number Digits which may have a decimal point, or a word such as 何, 数 and 数十
+ * @param {string} counter Normalized form of the counter
+ * @returns {Array.<string>|undefined} Readings of the number and the counter, or undefined if this has no knowledge of them
+ */
+function readCounter(number, counter) {
+    var readings = readFewNumbers(number, counter);
+    var number_reading = readNumberAlone(number);
+    if (readings !== undefined || number_reading === undefined) {
+        return readings;
+    }
+    if (has(H_COUNTERS, counter)) {
+        return readBeforeH(number_reading, counter);
+    }
+    if (has(VOICED_AFTER_THREE, counter) && /(サン|^ナン)$/.test(number_reading)) {
+        return [number_reading, VOICED_AFTER_THREE[counter]];
+    }
+    if (has(K_COUNTERS, counter)) {
+        return [shorten(number_reading, true), K_COUNTERS[counter]];
+    }
+    if (has(S_T_COUNTERS, counter)) {
+        return [shorten(number_reading, false), S_T_COUNTERS[counter]];
+    }
+    return has(PLAIN_COUNTERS, counter) ? [number_reading, PLAIN_COUNTERS[counter]] : undefined;
+}
+
+module.exports = readCounter;
+
+},{"./readNumber":33}],32:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
 var readNumber = require("./readNumber");
 
 // Readings of numbers before カ
@@ -5229,7 +5621,7 @@ function readDay(number) {
 
 module.exports = readDay;
 
-},{"./readNumber":31}],31:[function(require,module,exports){
+},{"./readNumber":33}],33:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5303,7 +5695,7 @@ function readInteger(digits) {
 
 /**
  * Get reading of a number. Sound changes by the following counter, such as 10分 (ジュップン), are not considered.
- * See readDay for 日.
+ * See readCounter, and readDay for 日.
  * @param {string} number Digits which may have a decimal point, such as "1234.5"
  * @returns {string} Reading in katakana
  */
@@ -5317,7 +5709,7 @@ function readNumber(number) {
 
 module.exports = readNumber;
 
-},{}],32:[function(require,module,exports){
+},{}],34:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5499,7 +5891,7 @@ ByteBuffer.prototype.getString = function (index) {
 
 module.exports = ByteBuffer;
 
-},{}],33:[function(require,module,exports){
+},{}],35:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5567,7 +5959,7 @@ IpadicFormatter.prototype.formatUnknownEntry = function (word_id, position, type
 
 module.exports = IpadicFormatter;
 
-},{}],34:[function(require,module,exports){
+},{}],36:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5696,7 +6088,7 @@ SurrogateAwareString.isSurrogatePair = function (ch) {
 
 module.exports = SurrogateAwareString;
 
-},{}],35:[function(require,module,exports){
+},{}],37:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5946,7 +6338,7 @@ LatticeDecoder.prototype._backtrack = function (start, length) {
 
 module.exports = LatticeDecoder;
 
-},{}],36:[function(require,module,exports){
+},{}],38:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6049,7 +6441,7 @@ ViterbiBuilder.prototype._append = function (lattice, index, key, pos, surface_f
 
 module.exports = ViterbiBuilder;
 
-},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":34,"./ViterbiLattice":38,"./ViterbiNode":39}],37:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":36,"./ViterbiLattice":40,"./ViterbiNode":41}],39:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6222,7 +6614,7 @@ ViterbiDecoder.prototype._findUnknownEnd = function (pos, length) {
 
 module.exports = ViterbiDecoder;
 
-},{"../dict/PrefixMatcher":10,"./LatticeDecoder":35}],38:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"./LatticeDecoder":37}],40:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6285,7 +6677,7 @@ ViterbiLattice.prototype.appendEos = function () {
 
 module.exports = ViterbiLattice;
 
-},{"./ViterbiNode":39}],39:[function(require,module,exports){
+},{"./ViterbiNode":41}],41:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6346,7 +6738,7 @@ module.exports = ViterbiNode;
 module.exports.NODE_TYPE = NODE_TYPE;
 module.exports.MAX_COST = MAX_COST;
 
-},{}],40:[function(require,module,exports){
+},{}],42:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6469,5 +6861,5 @@ ViterbiSearcher.prototype.backward = function (lattice) {
 
 module.exports = ViterbiSearcher;
 
-},{"./ViterbiNode":39}]},{},[17])(17)
+},{"./ViterbiNode":41}]},{},[17])(17)
 });

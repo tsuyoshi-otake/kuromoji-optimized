@@ -56,3 +56,51 @@
 - SudachiDict support, its compaction and the fixes above. Minor version, since the default output is not changed.
 - There is neither CI nor npm publishing in this repository. A release is a tag and a GitHub release, and tests run only locally.
   Run them with SUDACHI_DIC, otherwise the comparison with SudachiPy is skipped.
+
+## 2026-12-25 Survey: how to improve accuracy further (nothing implemented)
+
+- What is left in 7,970 sentences of UD Japanese-GSD (SudachiDict, mode A): 0.71 crossing tokens per 1,000 words, but 1,949 of 66,405 parts
+  with kanji are misread (2.94%). Kinds: homographs 49%, proper nouns 18%, unknown words and joined numbers 11%, always the same misreading 10%,
+  different boundaries 9%, numbers 2%. So readings are the target, not segmentation. Some "errors" are of the corpus (22億 as ニニオク).
+- Prototype 1, rules (一つ ヒト/ツ, 10分 ジュッ/プン, 一回 イッ/カイ, 何も ナニ/モ, 今 イマ): 2.94 -> 2.70%. In conversation without digits,
+  sentences with a wrong reading 38 -> 28 of 1,338 (IPADIC 54). The rules of 何 and 今 were chosen after seeing errors of that set.
+- Prototype 2, rules + a linear classifier for each word (words and characters nearby, 5-fold cross-validation): 2.31%, and more data
+  helped (without rules: 2.57, 2.42, 2.26% with 25, 50, 100% of the training part, 日本 and 言う included). But trained on GSD alone it made
+  conversation worse (28 -> 40 sentences; 後で became ノチデ). Changing a reading only if the probability is 0.95 or more: 2.47%, conversation 28.
+  Weights trained on GSD would be CC BY-SA 4.0.
+- Papers: arXiv 2609.19805 chooses paths of a dictionary lattice by a model trained on 2.34M sentences annotated by an LLM
+  (Joyo kanji benchmark: Sudachi 97.32%, theirs 99.62%, with 10% of the data 99.25%; neither data nor weights are released).
+  arXiv 2606.22009 compares LLMs and analyzers (kana error rate: Sudachi 1.83%, best LLM 0.52%).
+- GitHub and Hugging Face: google/mecari is a linear model trained from readings only and quantized to 8 bits, but reads 89.0% in the same kind of
+  benchmark. japan-opendata/ja-reading-tagger-v1 (ModernBERT 130M, Apache-2.0) is better for 135 homographs, but worse than Sudachi in real text.
+- Learning: readings of tatoeba.tsv in sakura-eval-3000 are wrong in places (何を探してた as なんを). Do not use them as correct answers.
+- Learning: authored.tsv keeps digits as digits (10じ). Exclude sentences with digits, otherwise SudachiDict looks worse than IPADIC (163 and 66).
+- Learning: cross-validation in one corpus hides the harm to other kinds of text. Always test on another kind before adopting a model.
+
+## 2026-12-25 Readings by neighboring words (SudachiDict mode, 1.3.0)
+
+- Symptom: 10分 ジュウ/フン, 4時 ヨン/ジ, 一つ イチ/ツ, 4話 ヨン/ハナシ, 2羽 フツ/ワ, 何も ナン/モ, お忙しい中 チュウ. 76.8% of the misread parts
+  had the right reading in the dictionary for the same words, so choosing is the problem, not vocabulary.
+- Fix: `readCounter.js` (number + counter -> readings) and `correctReadings.js` (rules by the previous and next words). They own all readings
+  which depend on neighbors, including 日. Only `reading` is changed.
+- Result: misread parts with kanji in GSD 2.94 -> 2.37%. In dev + test, where errors were not looked at, 2.51 -> 2.06%. 386 parts fixed, 11 broken
+  (most have two accepted readings, such as 8回). Conversation: words 1.56 -> 0.77%, sentences without digits 38 -> 19 of 1,338 (IPADIC 54).
+- Verification: 217 tests. SudachiPy comparison applies `correctReadings()` to the expected tokens, so any other difference fails.
+  IPADIC tokens are the same for 11,097 texts. Speed is the same within noise.
+- Learning: a rule for "words which start with 何 or 数" sent 何十 to the digit reader and gave "undefinedジュウundefined". None of the tests had it.
+  Random strings of rule words found it at once. Table lookups should return undefined for an unknown key at their own boundary.
+- Learning: looking up every surface form in a Map made the tokenizer 16% slower (hash of a fresh string for each token). Checking the
+  first character code before it removed the difference.
+- Learning: in mode A, 一 of 一回 is a part of a dictionary word and its normalized form is 一, not 1. A number which is a word itself has 1.
+- Learning: a reviewer said 思った通り is ドオリ and that 1.8本 has no sound change. Both are wrong. Check claims of reviewers with the corpus.
+- Left: 1試合 (イッシアイ), 1組 (ヒトクミ or イチクミ), 所, 方, た後 (アト or ノチ), 明日 (アシタ or アス), 一日 as ツイタチ in 一日で読む.
+
+## 2026-12-25 Release 1.3.0 and the detailed README
+
+- Release: only corrections of readings and README. Another agent was working in the same checkout on a compact `tid_pos` for another
+  project (`PackedFeatures.js`, loaders, and a section of README). Those are left uncommitted: files are added by name, README is put in
+  the index from a file without that section, and the bundle is built from a copy of the commit, not from the live tree.
+- Verification of README: every code block was run, and 58 table cells were compared with the output. Misread parts without any correction
+  are 3.29%, measured with `correctReadings` and `PREFERRED_READINGS` removed.
+- Learning: 4 examples written from memory were wrong. The dictionary alone reads 3本 as サン/ポン, not サン/ホン, and reads お忙しい中 correctly
+  unless a noun follows it. Generate "before" columns by running the code without the change.
