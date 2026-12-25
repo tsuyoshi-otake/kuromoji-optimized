@@ -42,6 +42,17 @@ function getChunkSize(gzipped) {
 }
 
 /**
+ * @param {Buffer} buffer
+ * @returns {ArrayBuffer} It has no other data than the buffer
+ */
+function toArrayBuffer(buffer) {
+    if (buffer.buffer.byteLength === buffer.length) {
+        return buffer.buffer;
+    }
+    return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length);
+}
+
+/**
  * Utility function
  * @param {string} file Dictionary file path
  * @param {NodeDictionaryLoader~onLoad} callback Callback function
@@ -51,18 +62,64 @@ NodeDictionaryLoader.prototype.loadArrayBuffer = function (file, callback) {
         if(err) {
             return callback(err);
         }
+        if (buffer[0] !== 0x1F || buffer[1] !== 0x8B) {
+            return callback(null, toArrayBuffer(buffer));  // Not gzipped
+        }
         node_zlib.gunzip(buffer, { chunkSize: getChunkSize(buffer) }, function (err2, decompressed) {
             if(err2) {
                 return callback(err2);
             }
-            var array_buffer = decompressed.buffer;
-            if (array_buffer.byteLength !== decompressed.length) {
-                array_buffer = array_buffer.slice(decompressed.byteOffset, decompressed.byteOffset + decompressed.length);
-            }
-            callback(null, array_buffer);
+            callback(null, toArrayBuffer(decompressed));
         });
     });
 };
+
+/**
+ * Read only necessary parts of the file, unless it is gzipped
+ */
+NodeDictionaryLoader.prototype._openSource = function (file) {
+    var self = this;
+    return fs.promises.open(file, "r").then(function (handle) {
+        function close() {
+            return handle.close();
+        }
+        function fail(err) {
+            function rethrow() {
+                throw err;
+            }
+            return close().then(rethrow, rethrow);
+        }
+        return handle.stat().then(function (stat) {
+            return readFully(handle, 0, Math.min(2, stat.size)).then(function (magic) {
+                if (magic[0] === 0x1F && magic[1] === 0x8B) {
+                    return close().then(function () {
+                        return DictionaryLoader.prototype._openSource.call(self, file);
+                    });
+                }
+                return { size: stat.size, read: readFully.bind(null, handle), close: close };
+            });
+        }).catch(fail);
+    });
+};
+
+/**
+ * @returns {Promise.<Uint8Array>}
+ */
+function readFully(handle, start, size) {
+    var bytes = new Uint8Array(size);
+    function readRest(offset) {
+        if (offset === size) {
+            return bytes;
+        }
+        return handle.read(bytes, offset, size - offset, start + offset).then(function (result) {
+            if (result.bytesRead === 0) {
+                throw new Error("Unexpected end of file");
+            }
+            return readRest(offset + result.bytesRead);
+        });
+    }
+    return Promise.resolve(readRest(0));
+}
 
 /**
  * @callback NodeDictionaryLoader~onLoad

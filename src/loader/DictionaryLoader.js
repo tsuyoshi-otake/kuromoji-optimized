@@ -19,6 +19,7 @@
 "use strict";
 
 var DynamicDictionaries = require("../dict/DynamicDictionaries");
+var SudachiDictionaryReader = require("../sudachi/SudachiDictionaryReader");
 
 /**
  * DictionaryLoader base constructor
@@ -64,6 +65,59 @@ DictionaryLoader.prototype.load = function (load_callback) {
 };
 
 /**
+ * Load a binary dictionary of Sudachi, whose path is dic_path. It may be gzipped.
+ * @param {DictionaryLoader~onLoadSudachi} load_callback Callback function called after loaded
+ */
+DictionaryLoader.prototype.loadSudachi = function (load_callback) {
+    // The callback is called out of the promise, so that an error in it is not taken as a rejection
+    function finish(err, dictionary) {
+        setTimeout(function () {
+            load_callback(err, dictionary);
+        }, 0);
+    }
+    this._openSource(this.dic_path).then(function (source) {
+        return new SudachiDictionaryReader(source).read().then(function (dictionary) {
+            return source.close().then(function () {
+                return dictionary;
+            });
+        }, function (err) {
+            function fail() {
+                throw err;
+            }
+            return source.close().then(fail, fail);
+        });
+    }).then(function (dictionary) {
+        finish(null, dictionary);
+    }, finish);
+};
+
+/**
+ * Open a file to read parts of it. This default implementation holds the whole file until it is closed.
+ * @param {string} file
+ * @returns {Promise.<Object>} Source for SudachiDictionaryReader, which also has close() to return a promise
+ */
+DictionaryLoader.prototype._openSource = function (file) {
+    var loadArrayBuffer = this.loadArrayBuffer;
+    return new Promise(function (resolve, reject) {
+        loadArrayBuffer(file, function (err, buffer) {
+            if (err) {
+                return reject(err);
+            }
+            resolve({
+                size: buffer.byteLength,
+                read: function (start, size) {
+                    return Promise.resolve(new Uint8Array(buffer, start, size));
+                },
+                close: function () {
+                    buffer = null;
+                    return Promise.resolve();
+                }
+            });
+        });
+    });
+};
+
+/**
  * Load files in parallel. The callback is called once, on the first error or after all files are loaded.
  */
 DictionaryLoader.prototype._loadAll = function (filenames, callback) {
@@ -100,6 +154,13 @@ DictionaryLoader.prototype._loadAll = function (filenames, callback) {
  * @callback DictionaryLoader~onLoad
  * @param {Object} err Error object
  * @param {DynamicDictionaries} dic Loaded dictionary
+ */
+
+/**
+ * Callback
+ * @callback DictionaryLoader~onLoadSudachi
+ * @param {Object} err Error object
+ * @param {SudachiDictionary} dictionary Loaded dictionary
  */
 
 module.exports = DictionaryLoader;

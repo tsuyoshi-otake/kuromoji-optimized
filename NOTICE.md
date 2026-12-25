@@ -15,8 +15,29 @@ http://jaist.dl.sourceforge.net/project/mecab/mecab-ipadic/2.7.0-20070801/mecab-
 
 
 
+Definitions of characters and unknown words in src/sudachi/characters.js are ported from
+
+* sudachi.rs (char.def, unk.def and rewrite.def)
+
+which can be obtained from
+
+https://github.com/WorksApplications/sudachi.rs
+
+Expected tokens in test/resource/sudachi-golden.json are the output of SudachiPy with SudachiDict.
+The dictionary itself is not included.
+
+
+
 Copyright and license
 =====================
+
+
+sudachi.rs, SudachiDict
+-----------------------
+
+Copyright Works Applications Co., Ltd.
+
+Licensed under the Apache License, Version 2.0. See LICENSE-2.0.txt.
 
 
 mecab-ipadic-2.7.0-20070801
