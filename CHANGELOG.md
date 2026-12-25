@@ -1,3 +1,21 @@
+<a name="1.4.0"></a>
+## [1.4.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/v1.3.0...v1.4.0) (2026-12-25)
+
+The bundled IPADIC and the token format are unchanged. Browsers still use the original dictionary files.
+
+### Features
+
+* add an optional [compact IPADIC table for Node.js](README.md#compact-ipadic-for-nodejs). The packer verifies all 392,126 entries
+  in the bundled dictionary by restoring the original bytes. The table takes 16.0 MB in memory after decompression, down from 36.0 MB
+* load `tid_pos.compact.dat.gz` automatically when present and use `tid_pos.dat.gz` when it is absent
+
+### Performance Improvements
+
+* avoid an extra output buffer when decompressing the IPADIC feature table in Node.js
+* limit the IPADIC feature cache to 32,768 entries and replace the oldest entry when full
+
+
+
 <a name="1.3.0"></a>
 ## [1.3.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/v1.2.0...v1.3.0) (2026-12-25)
 

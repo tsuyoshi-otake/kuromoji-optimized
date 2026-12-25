@@ -18,7 +18,7 @@ This is an **optimized fork** of [kuromoji.js](https://github.com/takuyaa/kuromo
 ## Contents
 
 - [Installation](#installation)
-- [Quick start](#quick-start)
+- [Quick start](#quick-start): [Node.js](#nodejs), [compact IPADIC](#compact-ipadic-for-nodejs), [browser](#browser)
 - [Choosing a dictionary](#choosing-a-dictionary)
 - [SudachiDict](#sudachidict): [setup](#setup), [split modes](#split-modes), [normalized forms](#normalized-forms), [corrected readings](#corrected-readings)
 - [API](#api)
@@ -33,7 +33,7 @@ This is an **optimized fork** of [kuromoji.js](https://github.com/takuyaa/kuromo
 ## Installation
 
 ```bash
-npm install github:tsuyoshi-otake/kuromoji-optimized#v1.3.0
+npm install github:tsuyoshi-otake/kuromoji-optimized#v1.4.0
 ```
 
 This package is not on npm. `npm install kuromoji` installs the original.
@@ -74,6 +74,20 @@ kuromoji.builder({ dicPath: "node_modules/kuromoji-optimized/dict/" }).build(fun
 ```
 
 Loading the dictionary is the slow part, so build a tokenizer once and use it for all of your text. `tokenize()` is synchronous.
+
+#### Compact IPADIC for Node.js
+
+When packaging a Node.js application, you can generate a smaller part-of-speech table once at build time. Run this from the package directory, using a staging directory that already contains the other IPADIC files.
+
+```sh
+node src/dict/builder/packFeatures.js dict/tid_pos.dat.gz staging/dict/tid_pos.compact.dat.gz
+```
+
+Set `dicPath` to the staged dictionary. The Node.js loader prefers `tid_pos.compact.dat.gz` and falls back to `tid_pos.dat.gz` if the compact file is absent. Generate the table from the same dictionary version as `tid.dat.gz`. The packer verifies the restored bytes before writing the file. With the bundled IPADIC, the uncompressed table shrinks from 36,028,025 to 16,022,690 bytes for 392,126 entries.
+
+The two gzip files are about the same size on disk. A Node.js application can ship just the compact table with the other 11 dictionary files. If the loader cannot read an existing compact table, `build()` reports the error through its callback.
+
+Normal tokenization reads the compact data directly. Accessing the internal `pos_buffer` property reconstructs the original table for compatibility. Browser deployments still need the original dictionary.
 
 ### Browser
 

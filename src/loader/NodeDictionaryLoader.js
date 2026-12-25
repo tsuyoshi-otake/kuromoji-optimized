@@ -20,6 +20,7 @@
 var fs = require("fs");
 var node_zlib = require("zlib");
 var DictionaryLoader = require("./DictionaryLoader");
+var PackedFeatures = require("../dict/PackedFeatures");
 
 /**
  * NodeDictionaryLoader inherits DictionaryLoader
@@ -57,20 +58,48 @@ function toArrayBuffer(buffer) {
  * @param {string} file Dictionary file path
  * @param {NodeDictionaryLoader~onLoad} callback Callback function
  */
-NodeDictionaryLoader.prototype.loadArrayBuffer = function (file, callback) {
+function loadBytes(file, allowSpareByte, callback) {
     fs.readFile(file, function (err, buffer) {
         if(err) {
             return callback(err);
         }
         if (buffer[0] !== 0x1F || buffer[1] !== 0x8B) {
-            return callback(null, toArrayBuffer(buffer));  // Not gzipped
+            return callback(null, buffer);  // Not gzipped
         }
-        node_zlib.gunzip(buffer, { chunkSize: getChunkSize(buffer) }, function (err2, decompressed) {
-            if(err2) {
-                return callback(err2);
-            }
-            callback(null, toArrayBuffer(decompressed));
-        });
+        // 出力がちょうど一杯になると zlib は次の同サイズの領域を確保する。
+        // バイト列を直接扱う品詞表では末尾に一バイト余らせて追加確保を防ぐ。
+        var size = getChunkSize(buffer) + (allowSpareByte ? 1 : 0);
+        node_zlib.gunzip(buffer, { chunkSize: size }, callback);
+    });
+}
+
+function loadArrayBuffer(file, callback) {
+    loadBytes(file, false, function (err, bytes) {
+        if (err) {
+            return callback(err);
+        }
+        callback(null, toArrayBuffer(bytes));
+    });
+}
+
+NodeDictionaryLoader.prototype.loadArrayBuffer = loadArrayBuffer;
+
+NodeDictionaryLoader.prototype.loadFeatures = function (file, callback) {
+    // 配布用の圧縮品詞表がなければ従来の辞書をそのまま読む。
+    loadBytes(file.replace(/tid_pos\.dat\.gz$/, "tid_pos.compact.dat.gz"), true, function (err, buffer) {
+        if (err && err.code === "ENOENT") {
+            return loadBytes(file, true, callback);
+        }
+        if (err) {
+            return callback(err);
+        }
+        var packed;
+        try {
+            packed = new PackedFeatures(buffer);
+        } catch (invalid) {
+            return callback(invalid);
+        }
+        callback(null, packed);
     });
 };
 

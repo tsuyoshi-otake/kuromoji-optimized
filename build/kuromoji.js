@@ -984,7 +984,7 @@ Tokenizer.prototype.getLattice = function (text) {
 
 module.exports = Tokenizer;
 
-},{"./util/IpadicFormatter":35,"./viterbi/ViterbiBuilder":38,"./viterbi/ViterbiDecoder":39,"./viterbi/ViterbiNode":41,"./viterbi/ViterbiSearcher":42}],4:[function(require,module,exports){
+},{"./util/IpadicFormatter":36,"./viterbi/ViterbiBuilder":39,"./viterbi/ViterbiDecoder":40,"./viterbi/ViterbiNode":42,"./viterbi/ViterbiSearcher":43}],4:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1066,7 +1066,7 @@ TokenizerBuilder.prototype._buildSudachi = function (callback) {
 
 module.exports = TokenizerBuilder;
 
-},{"./Tokenizer":3,"./loader/NodeDictionaryLoader":18,"./sudachi/SudachiTokenizer":28}],5:[function(require,module,exports){
+},{"./Tokenizer":3,"./loader/NodeDictionaryLoader":19,"./sudachi/SudachiTokenizer":29}],5:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1452,7 +1452,7 @@ DynamicDictionaries.prototype.loadUnknownDictionaries = function (unk_buffer, un
 
 module.exports = DynamicDictionaries;
 
-},{"./ConnectionCosts":7,"./TokenInfoDictionary":11,"./UnknownDictionary":12,"doublearray":1}],9:[function(require,module,exports){
+},{"./ConnectionCosts":7,"./TokenInfoDictionary":12,"./UnknownDictionary":13,"doublearray":1}],9:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1564,7 +1564,76 @@ InvokeDefinitionMap.prototype.toBuffer = function () {
 
 module.exports = InvokeDefinitionMap;
 
-},{"../util/ByteBuffer":34,"./CharacterClass":5}],10:[function(require,module,exports){
+},{"../util/ByteBuffer":35,"./CharacterClass":5}],10:[function(require,module,exports){
+"use strict";
+
+var ByteBuffer = require("../util/ByteBuffer");
+
+// IPADIC の品詞表を共有し、基本形と表層形、発音と読みが同一なら一度だけ格納する。
+// ヘッダーは識別子・元のバイト数・語数・品詞数。続いて各語の位置、品詞表、各語のデータ。
+// 語の位置は tid.dat と同じ順序。元の辞書の語 ID や接続コストは変更しない。
+function PackedFeatures(bytes) {
+    this.bytes = bytes;
+    var view = this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.size = view.getUint32(4, true);
+    this.count = view.getUint32(8, true);
+    var tagCount = view.getUint32(12, true);
+    var start = 16 + 4 * (this.count + 1);
+    if (view.getUint32(0, true) !== PackedFeatures.MAGIC || start > bytes.length || !this.count ||
+        !tagCount || tagCount > 65536 || view.getUint32(start - 4, true) !== bytes.length) {
+        throw new Error("IPADIC の圧縮品詞表が不正です");
+    }
+    var tags = this.tags = [];
+    for (var i = 0; i < tagCount; i++) {
+        var end = bytes.indexOf(0, start);
+        if (end === -1) {
+            throw new Error("IPADIC の品詞表が途中で切れています");
+        }
+        var tag = decoder.decode(bytes.subarray(start, end)).split(",");
+        if (tag.length !== 6) {
+            throw new Error("IPADIC の品詞数が不正です");
+        }
+        tags.push(tag);
+        start = end + 1;
+    }
+    if (view.getUint32(16, true) !== start) {
+        throw new Error("IPADIC の語の開始位置が不正です");
+    }
+    // 不正な参照を遅延デコード時に持ち越さず、読み込みの完了前に検出する。
+    for (var j = 0; j < this.count; j++) {
+        var next = view.getUint32(20 + j * 4, true);
+        if (next < start + 3 || next > bytes.length || view.getUint16(start, true) >= tagCount) {
+            throw new Error("IPADIC の語の位置または品詞が不正です");
+        }
+        start = next;
+    }
+}
+
+var decoder = new TextDecoder("utf-8");
+PackedFeatures.MAGIC = 0x014150ff;
+
+PackedFeatures.prototype.get = function (index) {
+    var start = this.view.getUint32(16 + index * 4, true);
+    var end = this.view.getUint32(20 + index * 4, true);
+    var tag = this.tags[this.view.getUint16(start, true)];
+    var word = decoder.decode(this.bytes.subarray(start + 2, end)).split(",");
+    return [word[0], tag[0], tag[1], tag[2], tag[3], tag[4], tag[5],
+        word[2] || word[0], word[1], word[3] || word[1]];
+};
+
+// 互換用。外部から pos_buffer 自体を参照した場合だけ元の並びに戻す。
+PackedFeatures.prototype.unpack = function () {
+    var result = new ByteBuffer(this.size);
+    for (var i = 0; i < this.count; i++) {
+        result.putString(this.get(i).join(","));
+    }
+    result.position = 0;
+    return result;
+};
+
+module.exports = PackedFeatures;
+
+},{"../util/ByteBuffer":35}],11:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1737,7 +1806,7 @@ PrefixMatcher.prototype.search = function (text, start, limit) {
 
 module.exports = PrefixMatcher;
 
-},{}],11:[function(require,module,exports){
+},{}],12:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1759,12 +1828,13 @@ module.exports = PrefixMatcher;
 
 var ByteBuffer = require("../util/ByteBuffer");
 var WordIndex = require("./WordIndex");
+var PackedFeatures = require("./PackedFeatures");
 
 // Bytes for each word: left_id, right_id, word_cost (short), pos_id (int)
 var ENTRY_SIZE = 10;
 
 // Bound of the features cache. Holding all words in IPADIC takes about 100 MB.
-var MAX_CACHED_FEATURES = 65536;
+var MAX_CACHED_FEATURES = 32768;
 
 /**
  * TokenInfoDictionary
@@ -1779,8 +1849,10 @@ function TokenInfoDictionary() {
 
 TokenInfoDictionary.prototype._initCache = function () {
     this._word_index = null;
-    this._features = null;  // Cache for getFeaturesArray, indexed by token_info_id / ENTRY_SIZE
-    this._features_count = 0;
+    this._features = null;
+    this._feature_ids = null;
+    this._feature_owners = null;
+    this._next_feature = 1;
     this._interned = new Map();  // Parts of speech are shared by a lot of words
 };
 
@@ -1867,7 +1939,25 @@ TokenInfoDictionary.prototype.loadDictionary = function (array_buffer) {
 
 // from tid_pos.dat
 TokenInfoDictionary.prototype.loadPosVector = function (array_buffer) {
-    this.pos_buffer = new ByteBuffer(array_buffer);
+    if (array_buffer instanceof PackedFeatures) {
+        this._packed = array_buffer;
+        Object.defineProperty(this, "pos_buffer", {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+                this.pos_buffer = this._packed.unpack();
+                return this.pos_buffer;
+            },
+            set: function (value) {
+                this._packed = null;
+                Object.defineProperty(this, "pos_buffer", {
+                    configurable: true, enumerable: true, value: value, writable: true
+                });
+            }
+        });
+    } else {
+        this.pos_buffer = new ByteBuffer(array_buffer);
+    }
     this._initCache();
     return this;
 };
@@ -1922,6 +2012,10 @@ TokenInfoDictionary.prototype.getFeatures = function (token_info_id) {
         // TODO throw error
         return "";
     }
+    var index = token_info_id / ENTRY_SIZE;
+    if (this._packed && index >= 0 && index < this._packed.count && index % 1 === 0) {
+        return this._packed.get(index).join(",");
+    }
     return this.pos_buffer.getString(this.dictionary.getInt(token_info_id + 6));
 };
 
@@ -1932,19 +2026,40 @@ TokenInfoDictionary.prototype.getFeatures = function (token_info_id) {
  */
 TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
     var index = token_info_id / ENTRY_SIZE;
-    var features;
-    if (this._features !== null) {
-        features = this._features[index];
-        if (features !== undefined) {
-            return features;
+    if (this._feature_ids !== null) {
+        var slot = this._feature_ids[index];
+        if (slot) {
+            return this._features[slot];
         }
     }
-    if (this._features === null || this._features_count >= MAX_CACHED_FEATURES) {
-        this._features = new Array(Math.ceil(this.dictionary.size() / ENTRY_SIZE));
-        this._features_count = 0;
-    }
+    return this._cacheFeatures(token_info_id, index);
+};
 
-    features = this.getFeatures(token_info_id).split(",");
+TokenInfoDictionary.prototype._cacheFeatures = function (token_info_id, index) {
+    // 全語の配列には参照の代わりにキャッシュ内の位置だけを持たせる。0 は未登録。
+    if (this._features === null) {
+        var count = Math.ceil(this.dictionary.size() / ENTRY_SIZE);
+        var capacity = Math.min(MAX_CACHED_FEATURES, count);
+        this._features = new Array(capacity + 1);
+        this._feature_ids = new Uint16Array(count);
+        this._feature_owners = new Uint32Array(capacity + 1);
+    }
+    var features = this._packed && index >= 0 && index < this._packed.count && index % 1 === 0 ?
+        this._packed.get(index) : this._unpackFeatures(token_info_id);
+    // 上限では最古の一語だけを入れ替え、全消去後の再デコードを避ける。
+    var slot = this._next_feature;
+    if (this._features[slot] !== undefined) {
+        this._feature_ids[this._feature_owners[slot]] = 0;
+    }
+    this._feature_ids[index] = slot;
+    this._feature_owners[slot] = index;
+    this._features[slot] = features;
+    this._next_feature = slot + 1 < this._features.length ? slot + 1 : 1;
+    return features;
+};
+
+TokenInfoDictionary.prototype._unpackFeatures = function (token_info_id) {
+    var features = this.getFeatures(token_info_id).split(",");
     // 1-6: pos, pos_detail_1, pos_detail_2, pos_detail_3, conjugated_type, conjugated_form
     for (var i = 1; i <= 6 && i < features.length; i++) {
         var interned = this._interned.get(features[i]);
@@ -1955,14 +2070,12 @@ TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
         features[i] = interned;
     }
 
-    this._features[index] = features;
-    this._features_count++;
     return features;
 };
 
 module.exports = TokenInfoDictionary;
 
-},{"../util/ByteBuffer":34,"./WordIndex":13}],12:[function(require,module,exports){
+},{"../util/ByteBuffer":35,"./PackedFeatures":10,"./WordIndex":14}],13:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2020,7 +2133,7 @@ UnknownDictionary.prototype.loadUnknownDictionaries = function (unk_buffer, unk_
 
 module.exports = UnknownDictionary;
 
-},{"./CharacterDefinition":6,"./TokenInfoDictionary":11}],13:[function(require,module,exports){
+},{"./CharacterDefinition":6,"./TokenInfoDictionary":12}],14:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2127,7 +2240,7 @@ WordIndex.prototype.toTargetMap = function () {
 
 module.exports = WordIndex;
 
-},{}],14:[function(require,module,exports){
+},{}],15:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2197,7 +2310,7 @@ CharacterDefinitionBuilder.prototype.build = function () {
 
 module.exports = CharacterDefinitionBuilder;
 
-},{"../CharacterDefinition":6,"../InvokeDefinitionMap":9}],15:[function(require,module,exports){
+},{"../CharacterDefinition":6,"../InvokeDefinitionMap":9}],16:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2269,7 +2382,7 @@ ConnectionCostsBuilder.prototype.build = function () {
 
 module.exports = ConnectionCostsBuilder;
 
-},{"../ConnectionCosts":7}],16:[function(require,module,exports){
+},{"../ConnectionCosts":7}],17:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2429,7 +2542,7 @@ DictionaryBuilder.prototype.buildDoubleArray = function () {
 
 module.exports = DictionaryBuilder;
 
-},{"../DynamicDictionaries":8,"../TokenInfoDictionary":11,"../UnknownDictionary":12,"./CharacterDefinitionBuilder":14,"./ConnectionCostsBuilder":15,"doublearray":1}],17:[function(require,module,exports){
+},{"../DynamicDictionaries":8,"../TokenInfoDictionary":12,"../UnknownDictionary":13,"./CharacterDefinitionBuilder":15,"./ConnectionCostsBuilder":16,"doublearray":1}],18:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2464,7 +2577,7 @@ var kuromoji = {
 
 module.exports = kuromoji;
 
-},{"./TokenizerBuilder":4,"./dict/builder/DictionaryBuilder":16}],18:[function(require,module,exports){
+},{"./TokenizerBuilder":4,"./dict/builder/DictionaryBuilder":17}],19:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2557,7 +2670,7 @@ BrowserDictionaryLoader.prototype.loadArrayBuffer = function (url, callback) {
 
 module.exports = BrowserDictionaryLoader;
 
-},{"./DictionaryLoader":19,"zlibjs/bin/gunzip.min.js":2}],19:[function(require,module,exports){
+},{"./DictionaryLoader":20,"zlibjs/bin/gunzip.min.js":2}],20:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -2579,6 +2692,7 @@ module.exports = BrowserDictionaryLoader;
 "use strict";
 
 var DynamicDictionaries = require("../dict/DynamicDictionaries");
+var PackedFeatures = require("../dict/PackedFeatures");
 var SudachiDictionaryReader = require("../sudachi/SudachiDictionaryReader");
 
 /**
@@ -2614,7 +2728,15 @@ DictionaryLoader.prototype.load = function (load_callback) {
         // Trie
         dic.loadTrie(new Int32Array(buffers[0]), new Int32Array(buffers[1]));
         // Token info dictionaries
-        dic.loadTokenInfoDictionaries(new Uint8Array(buffers[2]), new Uint8Array(buffers[3]), new Uint8Array(buffers[4]));
+        var features = buffers[3];
+        if (features instanceof PackedFeatures) {
+            if (features.count * 10 !== buffers[2].byteLength) {
+                return load_callback(new Error("IPADIC の辞書と圧縮品詞表の語数が一致しません"), dic);
+            }
+        } else if (!(features instanceof Uint8Array)) {
+            features = new Uint8Array(features);
+        }
+        dic.loadTokenInfoDictionaries(new Uint8Array(buffers[2]), features, new Uint8Array(buffers[4]));
         // Connection cost matrix
         dic.loadConnectionCosts(new Int16Array(buffers[5]));
         // Unknown dictionaries
@@ -2682,6 +2804,7 @@ DictionaryLoader.prototype._openSource = function (file) {
  */
 DictionaryLoader.prototype._loadAll = function (filenames, callback) {
     var loadArrayBuffer = this.loadArrayBuffer;
+    var loadFeatures = this.loadFeatures || loadArrayBuffer;
     var buffers = [];
     var rest = filenames.length;
 
@@ -2692,7 +2815,8 @@ DictionaryLoader.prototype._loadAll = function (filenames, callback) {
     }
 
     filenames.forEach(function (filename, i) {
-        loadArrayBuffer(prefix + filename, function (err, buffer) {
+        var load = filename === "tid_pos.dat.gz" ? loadFeatures : loadArrayBuffer;
+        load(prefix + filename, function (err, buffer) {
             if (rest <= 0) {
                 return;  // Already failed
             }
@@ -2725,7 +2849,7 @@ DictionaryLoader.prototype._loadAll = function (filenames, callback) {
 
 module.exports = DictionaryLoader;
 
-},{"../dict/DynamicDictionaries":8,"../sudachi/SudachiDictionaryReader":25}],20:[function(require,module,exports){
+},{"../dict/DynamicDictionaries":8,"../dict/PackedFeatures":10,"../sudachi/SudachiDictionaryReader":26}],21:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -2851,7 +2975,7 @@ function findUnique(ids, setHashes, isSame) {
 
 module.exports = ConnectionTable;
 
-},{}],21:[function(require,module,exports){
+},{}],22:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -3105,7 +3229,7 @@ NumericParser.prototype.getNormalized = function () {
 
 module.exports = NumericParser;
 
-},{}],22:[function(require,module,exports){
+},{}],23:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -3360,7 +3484,7 @@ PathRewriter.PathWord = PathWord;
 
 module.exports = PathRewriter;
 
-},{"./NumericParser":21,"./characters":29}],23:[function(require,module,exports){
+},{"./NumericParser":22,"./characters":30}],24:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -3592,7 +3716,7 @@ SudachiDecoder.prototype._appendUnknownWords = function (input, pos, has_words) 
 
 module.exports = SudachiDecoder;
 
-},{"../viterbi/LatticeDecoder":37,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
+},{"../viterbi/LatticeDecoder":38,"./SudachiDictionary":25,"./SudachiMatcher":28,"./characters":30}],25:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -3912,7 +4036,7 @@ SudachiDictionary.DetailsWriter = DetailsWriter;
 
 module.exports = SudachiDictionary;
 
-},{}],25:[function(require,module,exports){
+},{}],26:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4370,7 +4494,7 @@ SudachiDictionaryReader.prototype._convertConnections = function (shorts, kinds)
 
 module.exports = SudachiDictionaryReader;
 
-},{"./ConnectionTable":20,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],26:[function(require,module,exports){
+},{"./ConnectionTable":21,"./SudachiDictionary":25,"./SudachiMatcher":28,"./characters":30}],27:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4620,7 +4744,7 @@ function normalizeCharacter(character) {
 
 module.exports = SudachiInput;
 
-},{"./characters":29}],27:[function(require,module,exports){
+},{"./characters":30}],28:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4763,7 +4887,7 @@ SudachiMatcher.NO_WORD = NO_WORD;
 
 module.exports = SudachiMatcher;
 
-},{}],28:[function(require,module,exports){
+},{}],29:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4970,7 +5094,7 @@ function countCharacters(string) {
 
 module.exports = SudachiTokenizer;
 
-},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./correctReadings":30,"./readNumber":33}],29:[function(require,module,exports){
+},{"./PathRewriter":23,"./SudachiDecoder":24,"./SudachiInput":27,"./correctReadings":31,"./readNumber":34}],30:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5156,7 +5280,7 @@ module.exports = {
     getConnectionIds: getConnectionIds
 };
 
-},{}],30:[function(require,module,exports){
+},{}],31:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5427,7 +5551,7 @@ function correctReadings(tokens, first) {
 
 module.exports = correctReadings;
 
-},{"./readCounter":31,"./readDay":32,"./readNumber":33}],31:[function(require,module,exports){
+},{"./readCounter":32,"./readDay":33,"./readNumber":34}],32:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5573,7 +5697,7 @@ function readCounter(number, counter) {
 
 module.exports = readCounter;
 
-},{"./readNumber":33}],32:[function(require,module,exports){
+},{"./readNumber":34}],33:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5621,7 +5745,7 @@ function readDay(number) {
 
 module.exports = readDay;
 
-},{"./readNumber":33}],33:[function(require,module,exports){
+},{"./readNumber":34}],34:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5709,7 +5833,7 @@ function readNumber(number) {
 
 module.exports = readNumber;
 
-},{}],34:[function(require,module,exports){
+},{}],35:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5891,7 +6015,7 @@ ByteBuffer.prototype.getString = function (index) {
 
 module.exports = ByteBuffer;
 
-},{}],35:[function(require,module,exports){
+},{}],36:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5959,7 +6083,7 @@ IpadicFormatter.prototype.formatUnknownEntry = function (word_id, position, type
 
 module.exports = IpadicFormatter;
 
-},{}],36:[function(require,module,exports){
+},{}],37:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6088,7 +6212,7 @@ SurrogateAwareString.isSurrogatePair = function (ch) {
 
 module.exports = SurrogateAwareString;
 
-},{}],37:[function(require,module,exports){
+},{}],38:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6338,7 +6462,7 @@ LatticeDecoder.prototype._backtrack = function (start, length) {
 
 module.exports = LatticeDecoder;
 
-},{}],38:[function(require,module,exports){
+},{}],39:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6441,7 +6565,7 @@ ViterbiBuilder.prototype._append = function (lattice, index, key, pos, surface_f
 
 module.exports = ViterbiBuilder;
 
-},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":36,"./ViterbiLattice":40,"./ViterbiNode":41}],39:[function(require,module,exports){
+},{"../dict/PrefixMatcher":11,"../util/SurrogateAwareString":37,"./ViterbiLattice":41,"./ViterbiNode":42}],40:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6614,7 +6738,7 @@ ViterbiDecoder.prototype._findUnknownEnd = function (pos, length) {
 
 module.exports = ViterbiDecoder;
 
-},{"../dict/PrefixMatcher":10,"./LatticeDecoder":37}],40:[function(require,module,exports){
+},{"../dict/PrefixMatcher":11,"./LatticeDecoder":38}],41:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6677,7 +6801,7 @@ ViterbiLattice.prototype.appendEos = function () {
 
 module.exports = ViterbiLattice;
 
-},{"./ViterbiNode":41}],41:[function(require,module,exports){
+},{"./ViterbiNode":42}],42:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6738,7 +6862,7 @@ module.exports = ViterbiNode;
 module.exports.NODE_TYPE = NODE_TYPE;
 module.exports.MAX_COST = MAX_COST;
 
-},{}],42:[function(require,module,exports){
+},{}],43:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6861,5 +6985,5 @@ ViterbiSearcher.prototype.backward = function (lattice) {
 
 module.exports = ViterbiSearcher;
 
-},{"./ViterbiNode":41}]},{},[17])(17)
+},{"./ViterbiNode":42}]},{},[18])(18)
 });

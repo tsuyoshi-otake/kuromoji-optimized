@@ -19,6 +19,7 @@
 "use strict";
 
 var DynamicDictionaries = require("../dict/DynamicDictionaries");
+var PackedFeatures = require("../dict/PackedFeatures");
 var SudachiDictionaryReader = require("../sudachi/SudachiDictionaryReader");
 
 /**
@@ -54,7 +55,15 @@ DictionaryLoader.prototype.load = function (load_callback) {
         // Trie
         dic.loadTrie(new Int32Array(buffers[0]), new Int32Array(buffers[1]));
         // Token info dictionaries
-        dic.loadTokenInfoDictionaries(new Uint8Array(buffers[2]), new Uint8Array(buffers[3]), new Uint8Array(buffers[4]));
+        var features = buffers[3];
+        if (features instanceof PackedFeatures) {
+            if (features.count * 10 !== buffers[2].byteLength) {
+                return load_callback(new Error("IPADIC の辞書と圧縮品詞表の語数が一致しません"), dic);
+            }
+        } else if (!(features instanceof Uint8Array)) {
+            features = new Uint8Array(features);
+        }
+        dic.loadTokenInfoDictionaries(new Uint8Array(buffers[2]), features, new Uint8Array(buffers[4]));
         // Connection cost matrix
         dic.loadConnectionCosts(new Int16Array(buffers[5]));
         // Unknown dictionaries
@@ -122,6 +131,7 @@ DictionaryLoader.prototype._openSource = function (file) {
  */
 DictionaryLoader.prototype._loadAll = function (filenames, callback) {
     var loadArrayBuffer = this.loadArrayBuffer;
+    var loadFeatures = this.loadFeatures || loadArrayBuffer;
     var buffers = [];
     var rest = filenames.length;
 
@@ -132,7 +142,8 @@ DictionaryLoader.prototype._loadAll = function (filenames, callback) {
     }
 
     filenames.forEach(function (filename, i) {
-        loadArrayBuffer(prefix + filename, function (err, buffer) {
+        var load = filename === "tid_pos.dat.gz" ? loadFeatures : loadArrayBuffer;
+        load(prefix + filename, function (err, buffer) {
             if (rest <= 0) {
                 return;  // Already failed
             }

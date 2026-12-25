@@ -19,12 +19,13 @@
 
 var ByteBuffer = require("../util/ByteBuffer");
 var WordIndex = require("./WordIndex");
+var PackedFeatures = require("./PackedFeatures");
 
 // Bytes for each word: left_id, right_id, word_cost (short), pos_id (int)
 var ENTRY_SIZE = 10;
 
 // Bound of the features cache. Holding all words in IPADIC takes about 100 MB.
-var MAX_CACHED_FEATURES = 65536;
+var MAX_CACHED_FEATURES = 32768;
 
 /**
  * TokenInfoDictionary
@@ -39,8 +40,10 @@ function TokenInfoDictionary() {
 
 TokenInfoDictionary.prototype._initCache = function () {
     this._word_index = null;
-    this._features = null;  // Cache for getFeaturesArray, indexed by token_info_id / ENTRY_SIZE
-    this._features_count = 0;
+    this._features = null;
+    this._feature_ids = null;
+    this._feature_owners = null;
+    this._next_feature = 1;
     this._interned = new Map();  // Parts of speech are shared by a lot of words
 };
 
@@ -127,7 +130,25 @@ TokenInfoDictionary.prototype.loadDictionary = function (array_buffer) {
 
 // from tid_pos.dat
 TokenInfoDictionary.prototype.loadPosVector = function (array_buffer) {
-    this.pos_buffer = new ByteBuffer(array_buffer);
+    if (array_buffer instanceof PackedFeatures) {
+        this._packed = array_buffer;
+        Object.defineProperty(this, "pos_buffer", {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+                this.pos_buffer = this._packed.unpack();
+                return this.pos_buffer;
+            },
+            set: function (value) {
+                this._packed = null;
+                Object.defineProperty(this, "pos_buffer", {
+                    configurable: true, enumerable: true, value: value, writable: true
+                });
+            }
+        });
+    } else {
+        this.pos_buffer = new ByteBuffer(array_buffer);
+    }
     this._initCache();
     return this;
 };
@@ -182,6 +203,10 @@ TokenInfoDictionary.prototype.getFeatures = function (token_info_id) {
         // TODO throw error
         return "";
     }
+    var index = token_info_id / ENTRY_SIZE;
+    if (this._packed && index >= 0 && index < this._packed.count && index % 1 === 0) {
+        return this._packed.get(index).join(",");
+    }
     return this.pos_buffer.getString(this.dictionary.getInt(token_info_id + 6));
 };
 
@@ -192,19 +217,40 @@ TokenInfoDictionary.prototype.getFeatures = function (token_info_id) {
  */
 TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
     var index = token_info_id / ENTRY_SIZE;
-    var features;
-    if (this._features !== null) {
-        features = this._features[index];
-        if (features !== undefined) {
-            return features;
+    if (this._feature_ids !== null) {
+        var slot = this._feature_ids[index];
+        if (slot) {
+            return this._features[slot];
         }
     }
-    if (this._features === null || this._features_count >= MAX_CACHED_FEATURES) {
-        this._features = new Array(Math.ceil(this.dictionary.size() / ENTRY_SIZE));
-        this._features_count = 0;
-    }
+    return this._cacheFeatures(token_info_id, index);
+};
 
-    features = this.getFeatures(token_info_id).split(",");
+TokenInfoDictionary.prototype._cacheFeatures = function (token_info_id, index) {
+    // 全語の配列には参照の代わりにキャッシュ内の位置だけを持たせる。0 は未登録。
+    if (this._features === null) {
+        var count = Math.ceil(this.dictionary.size() / ENTRY_SIZE);
+        var capacity = Math.min(MAX_CACHED_FEATURES, count);
+        this._features = new Array(capacity + 1);
+        this._feature_ids = new Uint16Array(count);
+        this._feature_owners = new Uint32Array(capacity + 1);
+    }
+    var features = this._packed && index >= 0 && index < this._packed.count && index % 1 === 0 ?
+        this._packed.get(index) : this._unpackFeatures(token_info_id);
+    // 上限では最古の一語だけを入れ替え、全消去後の再デコードを避ける。
+    var slot = this._next_feature;
+    if (this._features[slot] !== undefined) {
+        this._feature_ids[this._feature_owners[slot]] = 0;
+    }
+    this._feature_ids[index] = slot;
+    this._feature_owners[slot] = index;
+    this._features[slot] = features;
+    this._next_feature = slot + 1 < this._features.length ? slot + 1 : 1;
+    return features;
+};
+
+TokenInfoDictionary.prototype._unpackFeatures = function (token_info_id) {
+    var features = this.getFeatures(token_info_id).split(",");
     // 1-6: pos, pos_detail_1, pos_detail_2, pos_detail_3, conjugated_type, conjugated_form
     for (var i = 1; i <= 6 && i < features.length; i++) {
         var interned = this._interned.get(features[i]);
@@ -215,8 +261,6 @@ TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
         features[i] = interned;
     }
 
-    this._features[index] = features;
-    this._features_count++;
     return features;
 };
 
