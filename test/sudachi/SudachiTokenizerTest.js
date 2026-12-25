@@ -155,7 +155,7 @@ describe("SudachiTokenizer", function () {
         const tokens = tokenizer.tokenize("１，２３４人");
         expect(surfaces(tokens)).to.deep.equal(["１，２３４", "人"]);
         expect(tokens[0]).to.include({ word_id: -1, word_type: "UNKNOWN", pos: "名詞", pos_detail_1: "数詞",
-            reading: "センニヒャクサンジュウヨン", normalized_form: "1234" });
+            reading: "センニヒャクサンジュウヨ", normalized_form: "1234" });  // ヨニン
         expect(tokens[1].word_position).to.equal(6);
         expect(normalized(tokenizer.tokenize("二十三万人"))).to.deep.equal(["230000", "人"]);
     });

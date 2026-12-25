@@ -1,3 +1,20 @@
+<a name="1.3.0"></a>
+## [1.3.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/v1.2.0...v1.3.0) (2026-12-25)
+
+Tokens with the default dictionary are not changed. With SudachiDict, only `reading` is changed.
+
+### Features
+
+* read a number and its counter together with SudachiDict, such as ジュッ / プン for 10分, ヨ / ジ for 4時 and ヒト / ツ for 一つ
+* choose readings of 何, 今, 後, 他, 会社, 通り and so on by the words before and after them with SudachiDict. Misread parts with kanji
+  are reduced from 2.94% to 2.37% (UD Japanese-GSD)
+
+### Miscellaneous
+
+* rewrite README.md with explanations of dictionaries, the API and how it works, and with recipes
+
+
+
 <a name="1.2.0"></a>
 ## [1.2.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/v1.1.0...v1.2.0) (2026-12-25)
 

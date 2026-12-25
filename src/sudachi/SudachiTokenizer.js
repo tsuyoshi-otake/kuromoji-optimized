@@ -20,7 +20,7 @@ var SudachiInput = require("./SudachiInput");
 var SudachiDecoder = require("./SudachiDecoder");
 var PathRewriter = require("./PathRewriter");
 var readNumber = require("./readNumber");
-var readDay = require("./readDay");
+var correctReadings = require("./correctReadings");
 var PathWord = PathRewriter.PathWord;
 
 // Longer text is analyzed in parts to save memory
@@ -131,7 +131,7 @@ SudachiTokenizer.prototype._tokenizeRange = function (text, start, end, position
         tokens.push(this._format(word, surface_form, position));
         position += countCharacters(surface_form);
     }
-    correctDayReadings(tokens, first);
+    correctReadings(tokens, first);
     return position;
 };
 
@@ -186,31 +186,6 @@ SudachiTokenizer.prototype._format = function (word, surface_form, position) {
         normalized_form: strings.normalized_form
     };
 };
-
-/**
- * Readings of a number and 日 after it depend on each other, but those in the dictionary are chosen separately by costs,
- * such as ニ/ニチ for 2日 and ニジュウナナ/カ for 27日. Only readings are corrected here.
- * @param {Array} tokens
- * @param {number} first Index of the first token to correct
- */
-function correctDayReadings(tokens, first) {
-    for (var i = first + 1; i < tokens.length; i++) {
-        var form = tokens[i].normalized_form;
-        if (form !== "日" && form !== "日間") {
-            continue;
-        }
-        var suffix = form === "日" ? "" : "カン";
-        var number = tokens[i - 1];
-        if (number.pos_detail_1 !== "数詞" || !INTEGER_OR_DECIMAL.test(number.normalized_form) ||
-            tokens[i].reading !== "ニチ" + suffix && tokens[i].reading !== "カ" + suffix) {
-            continue;
-        }
-        var is_ordinal = i - 1 > first && tokens[i - 2].surface_form === "第";  // 第2日 is ダイニニチ
-        var readings = is_ordinal ? [readNumber(number.normalized_form), "ニチ"] : readDay(number.normalized_form);
-        number.reading = readings[0];
-        tokens[i].reading = readings[1] + suffix;
-    }
-}
 
 /**
  * Count characters, regarding a surrogate pair as one character
