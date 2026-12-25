@@ -92,16 +92,21 @@ kuromoji.builder({ sudachiDicPath: "path/to/system_core.dic", splitMode: "A" }).
 | 外国人参政権 | 外国 / 人参 / 政権 | 外国 / 人 / 参政 / 権 |
 | 障がい者 | 障 / が / い / 者 | 障がい / 者 |
 | 15日 | (no reading) / ニチ | ジュウゴ / ニチ |
+| 2日 | (no reading) / ニチ | フツ / カ |
+| Tokens which cross a boundary of correct words, per 1,000 words (UD Japanese-GSD) | 1.05 | 0.71 |
+| Misread parts with kanji (UD Japanese-GSD) | 5.65% | 2.94% |
 | Misread words with kanji (1,463 conversational sentences) | 2.14% | 1.56% |
 | Speed | 1.1M chars/s | 0.8M chars/s |
 | Memory after loading (RSS, Node.js 26) | 142 MB | 206 MB |
 
+* [UD Japanese-GSD](https://github.com/UniversalDependencies/UD_Japanese-GSD) has 7,970 sentences without spaces. Its words are those of UniDic, which is slightly favorable to SudachiDict
 * `splitMode` is `"A"` (short units, default), `"B"` (middle) or `"C"` (named entities, 外国人参政権 is a word)
 * Tokens have the same properties as IPADIC, and `normalized_form` (附属 → 付属). `pronunciation` is always `undefined`
 * **Values of parts of speech and conjugation are different from IPADIC**, since they are those of UniDic. For example, 名詞,サ変接続 is 名詞,普通名詞,サ変可能
 * Words are split in the same way as SudachiPy 0.7.0, except that readings in parentheses such as 徳島(とくしま) are not removed, and compatibility characters such as … and ㍿ are kept in one word
 * Text longer than 4,096 characters is divided after a newline or 。 and analyzed in parts
 * 私 and 明日 are read as ワタシ and アシタ, instead of ワタクシ and アス of the dictionary
+* A number and 日 are read together: 2日 is フツ / カ, 27日 is ニジュウシチ / ニチ and 第2日 is ダイ / ニ / ニチ. 1日 is イチ / ニチ, or ツイタチ if the dictionary chooses it. Other counters are read as the dictionary says
 * `word_id` is a serial number given by this package, and not that of SudachiPy
 * The dictionary is compacted from about 200 MB to 117 MB while it is loaded, which takes about 1 second. The file itself is not small, so IPADIC or the small edition is recommended for browsers
 

@@ -5,6 +5,9 @@
 const PAGE = 4096;
 // Unknown words in characters.js have IDs of the real dictionary
 const MATRIX_SIZE = 5981;
+// All connections cost 0, except for those to this left_id
+const COSTLY_LEFT_ID = 2;
+const COSTLY_CONNECTION = 7000;
 
 function varint(value) {
     const bytes = [];
@@ -48,9 +51,10 @@ function buildTrie(entries) {
 }
 
 /**
- * @param {Array.<Object>} words { surface, headword, reading, normalized, basic, pos, cost, a, b, hidden }
+ * @param {Array.<Object>} words { surface, headword, reading, normalized, basic, pos, cost, a, b, hidden, is_costly }
  *   normalized, basic, a and b refer to headwords of other words.
  *   Words without surface are not in the index, and only referred to by other words.
+ *   is_costly makes connections from any preceding word expensive.
  * @returns {ArrayBuffer}
  */
 module.exports = function buildDictionary(words, version) {
@@ -90,7 +94,7 @@ module.exports = function buildDictionary(words, version) {
     words.forEach((word) => {
         const at = word.id * 8;
         const connection_id = word.hidden || word.surface === undefined ? -1 : 1;
-        entries.writeInt16LE(connection_id, at);
+        entries.writeInt16LE(word.is_costly ? COSTLY_LEFT_ID : connection_id, at);
         entries.writeInt16LE(connection_id, at + 2);
         entries.writeInt16LE(word.cost || 0, at + 4);
         entries.writeInt16LE(addPos(word.pos || "名詞,普通名詞,一般,*,*,*"), at + 6);
@@ -133,6 +137,9 @@ module.exports = function buildDictionary(words, version) {
     const matrix = Buffer.alloc(4 + 2 * MATRIX_SIZE * MATRIX_SIZE);
     matrix.writeInt16LE(MATRIX_SIZE, 0);
     matrix.writeInt16LE(MATRIX_SIZE, 2);
+    for (let right_id = 0; right_id < MATRIX_SIZE; right_id++) {
+        matrix.writeInt16LE(COSTLY_CONNECTION, 4 + 2 * (COSTLY_LEFT_ID * MATRIX_SIZE + right_id));
+    }
 
     const blocks = {
         ConnMatrix: matrix,

@@ -2,6 +2,7 @@
 
 const { expect } = require("chai");
 const readNumber = require("../../src/sudachi/readNumber");
+const readDay = require("../../src/sudachi/readDay");
 const NumericParser = require("../../src/sudachi/NumericParser");
 
 describe("readNumber", () => {
@@ -15,6 +16,20 @@ describe("readNumber", () => {
     }).forEach(([number, reading]) => {
         it(`${number} is ${reading}`, () => {
             expect(readNumber(number)).to.equal(reading);
+        });
+    });
+});
+
+describe("readDay", () => {
+    Object.entries({
+        "1": "イチ/ニチ", "2": "フツ/カ", "3": "ミッ/カ", "4": "ヨッ/カ", "5": "イツ/カ", "6": "ムイ/カ", "7": "ナノ/カ", "8": "ヨウ/カ",
+        "9": "ココノ/カ", "10": "トオ/カ", "11": "ジュウイチ/ニチ", "14": "ジュウヨッ/カ", "17": "ジュウシチ/ニチ", "19": "ジュウク/ニチ",
+        "20": "ハツ/カ", "21": "ニジュウイチ/ニチ", "24": "ニジュウヨッ/カ", "27": "ニジュウシチ/ニチ", "29": "ニジュウク/ニチ",
+        "31": "サンジュウイチ/ニチ", "100": "ヒャク/ニチ", "104": "ヒャクヨッ/カ", "365": "サンビャクロクジュウゴ/ニチ",
+        "01": "イチ/ニチ", "05": "イツ/カ", "007": "ゼロゼロナナ/ニチ", "2.5": "ニテンゴ/ニチ", "1.4": "イチテンヨン/ニチ"
+    }).forEach(([number, reading]) => {
+        it(`${number}日 is ${reading}`, () => {
+            expect(readDay(number).join("/")).to.equal(reading);
         });
     });
 });

@@ -33,3 +33,20 @@
   near special characters were excused by distance (the verifier) or as "meaningless strings" (me).
   Learning: to prove that an exception is the cause, remove it from the input and expect no difference. Now 0 of 120,360 tokens differ.
 - Not done: strings (20 MB) in variable length would save about 6 MB, and rebuilding the trie (26 MB) would take seconds while loading.
+
+## 2026-12-25 Accuracy on UD Japanese-GSD, and two fixes found by it (after 2b153e7, which has both entries above)
+
+- Measured with 7,970 sentences without spaces (commit c662dc96 of the corpus): tokens which cross a boundary of correct words are
+  1.05 (IPADIC) and 0.71 (SudachiDict, mode A) per 1,000 words, and misread parts with kanji are 5.65% and 3.17%.
+  After the fix of days, 2.94%. 95% intervals of the reduction: 17-46% and 46-50% (paired bootstrap of sentences).
+- Fix 1: オ/ススメ was joined into an unknown word without reading, though the dictionary has オススメ. findNode() compared total costs,
+  but Sudachi compares costs of the words themselves. It moved to SudachiDecoder, which knows the costs.
+- Fix 2: 日 after a number was misread in 153 of 388 places, in both directions (2日 ニニチ, 27日 ニジュウナナカ), because
+  readings of the number and 日 are chosen separately by costs. readDay() gives both. Now 0 of 397 are wrong.
+- Fix 3: findNode() never returned if the lattice of a sentence was released, that is about 45,000 characters with katakana and
+  without a newline or 。. Reading a typed array out of its range gives undefined, which is not 0, so the loop did not end.
+- Verification: no difference from SudachiPy in 22,123 texts and 3 modes, except for readings changed on purpose. IPADIC output is the same
+  for 18,160 texts. Speed and memory are the same.
+- Learning: "the same as the reference in 14,000 sentences" did not cover オススメ. Text of another kind (web, news) found it at once.
+- Learning: read confusions in both directions before naming the error. The first report said only that カ was read as ニチ.
+- Not done: joining words in a sentence of 300,000 characters without a newline or 。 takes 22 seconds (splice for each word).

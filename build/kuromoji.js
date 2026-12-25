@@ -984,7 +984,7 @@ Tokenizer.prototype.getLattice = function (text) {
 
 module.exports = Tokenizer;
 
-},{"./util/IpadicFormatter":32,"./viterbi/ViterbiBuilder":35,"./viterbi/ViterbiDecoder":36,"./viterbi/ViterbiNode":38,"./viterbi/ViterbiSearcher":39}],4:[function(require,module,exports){
+},{"./util/IpadicFormatter":33,"./viterbi/ViterbiBuilder":36,"./viterbi/ViterbiDecoder":37,"./viterbi/ViterbiNode":39,"./viterbi/ViterbiSearcher":40}],4:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1564,7 +1564,7 @@ InvokeDefinitionMap.prototype.toBuffer = function () {
 
 module.exports = InvokeDefinitionMap;
 
-},{"../util/ByteBuffer":31,"./CharacterClass":5}],10:[function(require,module,exports){
+},{"../util/ByteBuffer":32,"./CharacterClass":5}],10:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -1962,7 +1962,7 @@ TokenInfoDictionary.prototype.getFeaturesArray = function (token_info_id) {
 
 module.exports = TokenInfoDictionary;
 
-},{"../util/ByteBuffer":31,"./WordIndex":13}],12:[function(require,module,exports){
+},{"../util/ByteBuffer":32,"./WordIndex":13}],12:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -3400,12 +3400,14 @@ function SudachiDecoder(dictionary) {
     // Packed unknown words, in the form of _append()
     var packed = [0];
     this.unknown_pos_ids = [];  // Unknown word ID -> index of part of speech
+    this.unknown_costs = [];  // Unknown word ID -> cost
     var pack = function (words) {
         var at = packed.length;
         packed.push(words.length);
         words.forEach(function (word) {
             packed.push(this.unknown_pos_ids.length, connections.getConnection(word[0], word[0]), word[1]);
             this.unknown_pos_ids.push(dictionary.findPosId(word[2]));
+            this.unknown_costs.push(word[1]);
         }, this);
         return at;
     }.bind(this);
@@ -3467,6 +3469,34 @@ SudachiDecoder.prototype.decode = function (input) {
  */
 SudachiDecoder.prototype.getPosId = function (info) {
     return info >= 0 ? this.dictionary.getPosId(info) : this.unknown_pos_ids[~info];
+};
+
+/**
+ * Find a word in the lattice of the last sentence
+ * @param {number} pos Start of the word
+ * @param {number} end End of the word
+ * @returns {number|undefined} The word of the lowest cost of its own, in the same form as path_info. Connections are
+ *   not considered, as in Sudachi, so that a word in the dictionary is likely to be chosen (オススメ).
+ *   undefined if there is no word exactly at the position, or if the sentence was so long that its lattice was released.
+ */
+SudachiDecoder.prototype.findNode = function (pos, end) {
+    var found;
+    var lowest = Infinity;
+    if (end >= this.end_head.length) {
+        return found;  // The lattice was released
+    }
+    for (var node = this.end_head[end]; node !== 0; node = this.node_next[node]) {
+        if (this.node_start[node] !== pos) {
+            continue;
+        }
+        var info = this.node_info[node];
+        var cost = info >= 0 ? this.dictionary.word_costs[info] : this.unknown_costs[~info];
+        if (cost < lowest) {
+            lowest = cost;
+            found = info;
+        }
+    }
+    return found;
 };
 
 /**
@@ -3562,7 +3592,7 @@ SudachiDecoder.prototype._appendUnknownWords = function (input, pos, has_words) 
 
 module.exports = SudachiDecoder;
 
-},{"../viterbi/LatticeDecoder":34,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
+},{"../viterbi/LatticeDecoder":35,"./SudachiDictionary":24,"./SudachiMatcher":27,"./characters":29}],24:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -4756,6 +4786,7 @@ var SudachiInput = require("./SudachiInput");
 var SudachiDecoder = require("./SudachiDecoder");
 var PathRewriter = require("./PathRewriter");
 var readNumber = require("./readNumber");
+var readDay = require("./readDay");
 var PathWord = PathRewriter.PathWord;
 
 // Longer text is analyzed in parts to save memory
@@ -4767,6 +4798,8 @@ var PREFERRED_READINGS = [
     ["私", "ワタクシ", "ワタシ"],
     ["明日", "アス", "アシタ"]
 ];
+
+var INTEGER_OR_DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
 
 // Bound of the cache of words
 var MAX_CACHED_WORDS = 65536;
@@ -4857,12 +4890,14 @@ SudachiTokenizer.prototype._tokenizeRange = function (text, start, end, position
     }
     path = this.rewriter.rewrite(input, path);
 
+    var first = tokens.length;
     for (var k = 0; k < path.length; k++) {
         var word = path[k];
         var surface_form = text.substring(input.origins[word.start], input.origins[word.end]);
         tokens.push(this._format(word, surface_form, position));
         position += countCharacters(surface_form);
     }
+    correctDayReadings(tokens, first);
     return position;
 };
 
@@ -4890,7 +4925,7 @@ SudachiTokenizer.prototype._makeStrings = function (word, surface_form) {
     return {
         basic_form: surface_form,
         normalized_form: normalized_form,
-        reading: /^[0-9]+(\.[0-9]+)?$/.test(normalized_form) ? readNumber(normalized_form) : undefined
+        reading: INTEGER_OR_DECIMAL.test(normalized_form) ? readNumber(normalized_form) : undefined
     };
 };
 
@@ -4919,6 +4954,31 @@ SudachiTokenizer.prototype._format = function (word, surface_form, position) {
 };
 
 /**
+ * Readings of a number and 日 after it depend on each other, but those in the dictionary are chosen separately by costs,
+ * such as ニ/ニチ for 2日 and ニジュウナナ/カ for 27日. Only readings are corrected here.
+ * @param {Array} tokens
+ * @param {number} first Index of the first token to correct
+ */
+function correctDayReadings(tokens, first) {
+    for (var i = first + 1; i < tokens.length; i++) {
+        var form = tokens[i].normalized_form;
+        if (form !== "日" && form !== "日間") {
+            continue;
+        }
+        var suffix = form === "日" ? "" : "カン";
+        var number = tokens[i - 1];
+        if (number.pos_detail_1 !== "数詞" || !INTEGER_OR_DECIMAL.test(number.normalized_form) ||
+            tokens[i].reading !== "ニチ" + suffix && tokens[i].reading !== "カ" + suffix) {
+            continue;
+        }
+        var is_ordinal = i - 1 > first && tokens[i - 2].surface_form === "第";  // 第2日 is ダイニニチ
+        var readings = is_ordinal ? [readNumber(number.normalized_form), "ニチ"] : readDay(number.normalized_form);
+        number.reading = readings[0];
+        tokens[i].reading = readings[1] + suffix;
+    }
+}
+
+/**
  * Count characters, regarding a surrogate pair as one character
  */
 function countCharacters(string) {
@@ -4935,7 +4995,7 @@ function countCharacters(string) {
 
 module.exports = SudachiTokenizer;
 
-},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./readNumber":30}],29:[function(require,module,exports){
+},{"./PathRewriter":22,"./SudachiDecoder":23,"./SudachiInput":26,"./readDay":30,"./readNumber":31}],29:[function(require,module,exports){
 /*
  * Copyright 2026 kuromoji-optimized contributors
  *
@@ -5140,6 +5200,54 @@ module.exports = {
 
 "use strict";
 
+var readNumber = require("./readNumber");
+
+// Readings of numbers before カ
+var DAYS = {
+    "2": "フツ", "3": "ミッ", "4": "ヨッ", "5": "イツ", "6": "ムイ", "7": "ナノ", "8": "ヨウ", "9": "ココノ", "10": "トオ", "20": "ハツ"
+};
+
+/**
+ * Get reading of a number which is followed by 日, for a day of the month or a number of days
+ * @param {string} number Digits which may have a decimal point, such as "14"
+ * @returns {Array.<string>} Readings of the number and 日, such as ["ジュウヨッ", "カ"]. 1日 is not ツイタチ but イチニチ.
+ */
+function readDay(number) {
+    var day = number.replace(/^0(?=[0-9]$)/, "");  // 05日
+    if (DAYS[day] !== undefined) {
+        return [DAYS[day], "カ"];
+    }
+    var reading = readNumber(day);
+    if (/^[0-9]*4$/.test(day)) {
+        return [reading.replace(/ヨン$/, "ヨッ"), "カ"];
+    }
+    if (/^[12][79]$/.test(day)) {
+        reading = reading.replace(/ナナ$/, "シチ").replace(/キュウ$/, "ク");
+    }
+    return [reading, "ニチ"];
+}
+
+module.exports = readDay;
+
+},{"./readNumber":31}],31:[function(require,module,exports){
+/*
+ * Copyright 2026 kuromoji-optimized contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
 var DIGITS = ["ゼロ", "イチ", "ニ", "サン", "ヨン", "ゴ", "ロク", "ナナ", "ハチ", "キュウ"];
 var TENS = ["", "ジュウ", "ヒャク", "セン"];
 var LARGE_UNITS = ["", "マン", "オク", "チョウ"];
@@ -5195,6 +5303,7 @@ function readInteger(digits) {
 
 /**
  * Get reading of a number. Sound changes by the following counter, such as 10分 (ジュップン), are not considered.
+ * See readDay for 日.
  * @param {string} number Digits which may have a decimal point, such as "1234.5"
  * @returns {string} Reading in katakana
  */
@@ -5208,7 +5317,7 @@ function readNumber(number) {
 
 module.exports = readNumber;
 
-},{}],31:[function(require,module,exports){
+},{}],32:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5390,7 +5499,7 @@ ByteBuffer.prototype.getString = function (index) {
 
 module.exports = ByteBuffer;
 
-},{}],32:[function(require,module,exports){
+},{}],33:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5458,7 +5567,7 @@ IpadicFormatter.prototype.formatUnknownEntry = function (word_id, position, type
 
 module.exports = IpadicFormatter;
 
-},{}],33:[function(require,module,exports){
+},{}],34:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5587,7 +5696,7 @@ SurrogateAwareString.isSurrogatePair = function (ch) {
 
 module.exports = SurrogateAwareString;
 
-},{}],34:[function(require,module,exports){
+},{}],35:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5802,25 +5911,6 @@ LatticeDecoder.prototype._finish = function (start, length) {
 };
 
 /**
- * Find a word in the lattice of the last sentence
- * @param {number} pos Start of the word
- * @param {number} end End of the word
- * @returns {number|undefined} The best one of words which are exactly at the position, in the same form as path_info.
- *   undefined if there is none, or if the sentence was so long that its lattice was released.
- */
-LatticeDecoder.prototype.findNode = function (pos, end) {
-    var info;
-    var best_total = Infinity;
-    for (var node = this.end_head[end]; node !== 0; node = this.node_next[node]) {
-        if (this.node_start[node] === pos && this.node_total[node] < best_total) {
-            best_total = this.node_total[node];
-            info = this.node_info[node];
-        }
-    }
-    return info;
-};
-
-/**
  * Follow the best path from EOS
  */
 LatticeDecoder.prototype._backtrack = function (start, length) {
@@ -5856,7 +5946,7 @@ LatticeDecoder.prototype._backtrack = function (start, length) {
 
 module.exports = LatticeDecoder;
 
-},{}],35:[function(require,module,exports){
+},{}],36:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -5959,7 +6049,7 @@ ViterbiBuilder.prototype._append = function (lattice, index, key, pos, surface_f
 
 module.exports = ViterbiBuilder;
 
-},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":33,"./ViterbiLattice":37,"./ViterbiNode":38}],36:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"../util/SurrogateAwareString":34,"./ViterbiLattice":38,"./ViterbiNode":39}],37:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6132,7 +6222,7 @@ ViterbiDecoder.prototype._findUnknownEnd = function (pos, length) {
 
 module.exports = ViterbiDecoder;
 
-},{"../dict/PrefixMatcher":10,"./LatticeDecoder":34}],37:[function(require,module,exports){
+},{"../dict/PrefixMatcher":10,"./LatticeDecoder":35}],38:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6195,7 +6285,7 @@ ViterbiLattice.prototype.appendEos = function () {
 
 module.exports = ViterbiLattice;
 
-},{"./ViterbiNode":38}],38:[function(require,module,exports){
+},{"./ViterbiNode":39}],39:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6256,7 +6346,7 @@ module.exports = ViterbiNode;
 module.exports.NODE_TYPE = NODE_TYPE;
 module.exports.MAX_COST = MAX_COST;
 
-},{}],39:[function(require,module,exports){
+},{}],40:[function(require,module,exports){
 /*
  * Copyright 2014 Takuya Asano
  * Copyright 2010-2014 Atilika Inc. and contributors
@@ -6379,5 +6469,5 @@ ViterbiSearcher.prototype.backward = function (lattice) {
 
 module.exports = ViterbiSearcher;
 
-},{"./ViterbiNode":38}]},{},[17])(17)
+},{"./ViterbiNode":39}]},{},[17])(17)
 });

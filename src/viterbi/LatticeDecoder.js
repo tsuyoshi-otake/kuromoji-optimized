@@ -212,25 +212,6 @@ LatticeDecoder.prototype._finish = function (start, length) {
 };
 
 /**
- * Find a word in the lattice of the last sentence
- * @param {number} pos Start of the word
- * @param {number} end End of the word
- * @returns {number|undefined} The best one of words which are exactly at the position, in the same form as path_info.
- *   undefined if there is none, or if the sentence was so long that its lattice was released.
- */
-LatticeDecoder.prototype.findNode = function (pos, end) {
-    var info;
-    var best_total = Infinity;
-    for (var node = this.end_head[end]; node !== 0; node = this.node_next[node]) {
-        if (this.node_start[node] === pos && this.node_total[node] < best_total) {
-            best_total = this.node_total[node];
-            info = this.node_info[node];
-        }
-    }
-    return info;
-};
-
-/**
  * Follow the best path from EOS
  */
 LatticeDecoder.prototype._backtrack = function (start, length) {

@@ -5,6 +5,7 @@ Tokens with the default dictionary are not changed.
 ### Features
 
 * support SudachiDict by the option `sudachiDicPath`, which has better accuracy than IPADIC for modern text. `splitMode` is also added
+* read a number and 日 together with SudachiDict, such as フツ / カ for 2日
 * hold SudachiDict in 117 MB of memory, though its file is 202 MB. Connection costs are shared, derivable values are omitted, and the others are packed
 
 ### Miscellaneous

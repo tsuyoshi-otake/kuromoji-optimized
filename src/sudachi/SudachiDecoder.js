@@ -37,12 +37,14 @@ function SudachiDecoder(dictionary) {
     // Packed unknown words, in the form of _append()
     var packed = [0];
     this.unknown_pos_ids = [];  // Unknown word ID -> index of part of speech
+    this.unknown_costs = [];  // Unknown word ID -> cost
     var pack = function (words) {
         var at = packed.length;
         packed.push(words.length);
         words.forEach(function (word) {
             packed.push(this.unknown_pos_ids.length, connections.getConnection(word[0], word[0]), word[1]);
             this.unknown_pos_ids.push(dictionary.findPosId(word[2]));
+            this.unknown_costs.push(word[1]);
         }, this);
         return at;
     }.bind(this);
@@ -104,6 +106,34 @@ SudachiDecoder.prototype.decode = function (input) {
  */
 SudachiDecoder.prototype.getPosId = function (info) {
     return info >= 0 ? this.dictionary.getPosId(info) : this.unknown_pos_ids[~info];
+};
+
+/**
+ * Find a word in the lattice of the last sentence
+ * @param {number} pos Start of the word
+ * @param {number} end End of the word
+ * @returns {number|undefined} The word of the lowest cost of its own, in the same form as path_info. Connections are
+ *   not considered, as in Sudachi, so that a word in the dictionary is likely to be chosen (オススメ).
+ *   undefined if there is no word exactly at the position, or if the sentence was so long that its lattice was released.
+ */
+SudachiDecoder.prototype.findNode = function (pos, end) {
+    var found;
+    var lowest = Infinity;
+    if (end >= this.end_head.length) {
+        return found;  // The lattice was released
+    }
+    for (var node = this.end_head[end]; node !== 0; node = this.node_next[node]) {
+        if (this.node_start[node] !== pos) {
+            continue;
+        }
+        var info = this.node_info[node];
+        var cost = info >= 0 ? this.dictionary.word_costs[info] : this.unknown_costs[~info];
+        if (cost < lowest) {
+            lowest = cost;
+            found = info;
+        }
+    }
+    return found;
 };
 
 /**

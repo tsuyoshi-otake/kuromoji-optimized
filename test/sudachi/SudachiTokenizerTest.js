@@ -31,10 +31,16 @@ const WORDS = [
     { surface: "ネ", reading: "ネ", cost: 1000 },
     { surface: "ジ", reading: "ジ", cost: 1000 },
     { surface: "ネジ", reading: "ネジ", normalized: "猫", pos: "名詞,固有名詞,一般,*,*,*", cost: 5000 },
+    { surface: "ネネ", reading: "ネネ", cost: 5000, is_costly: true },
     { surface: "〇", reading: "マル", pos: SYMBOL },
     { surface: "猫", reading: "ネコ" },
     { surface: "々", reading: "", pos: SYMBOL },
     { surface: "人", reading: "ニン", pos: "接尾辞,名詞的,助数詞,*,*,*" },
+    { surface: "日", reading: "ニチ", cost: 1 },
+    { surface: "日", reading: "カ", cost: 2 },
+    { surface: "日間", reading: "カカン" },
+    { surface: "曜", reading: "ヨウ" },
+    { surface: "第", reading: "ダイ" },
     { surface: "𠮷", reading: "ヨシ" },
     { surface: "ⅲ", headword: "Ⅲ", reading: "サン" },
     { surface: ",", reading: ",", pos: SYMBOL },
@@ -162,6 +168,12 @@ describe("SudachiTokenizer", function () {
         expect(tokenizer.tokenize("ジネ")[0]).to.include({ word_type: "UNKNOWN", reading: undefined, normalized_form: "ジネ" });
     });
 
+    it("compares costs of the words themselves, without connections, when it joins katakana words", () => {
+        // An unknown word has the lower total cost
+        expect(tokenizer.tokenize("ネネ")).to.have.length(1);
+        expect(tokenizer.tokenize("ネネ")[0]).to.include({ word_type: "KNOWN", reading: "ネネ" });
+    });
+
     it("searches for another number after what is not a number", () => {
         // The same as SudachiPy, which skips the word after 〇
         expect(surfaces(tokenizer.tokenize("〇123円"))).to.deep.equal(["〇", "1", "23", "円"]);
@@ -176,6 +188,28 @@ describe("SudachiTokenizer", function () {
 
     it("prefers everyday readings", () => {
         expect(readings(tokenizer.tokenize("私"))).to.deep.equal(["ワタシ"]);
+    });
+
+    it("gives readings of 日 and the number before it which agree with each other", () => {
+        const read = (text) => readings(tokenizer.tokenize(text)).join("/");
+        expect(read("2日")).to.equal("フツ/カ");
+        expect(read("１０日")).to.equal("トオ/カ");
+        expect(read("二十日")).to.equal("ハツ/カ");
+        expect(read("15日")).to.equal("ジュウゴ/ニチ");
+        expect(read("3日間")).to.equal("ミッ/カカン");
+        expect(read("15日間")).to.equal("ジュウゴ/ニチカン");
+        expect(read("第2日")).to.equal("ダイ/ニ/ニチ");
+        expect(read("第3日間")).to.equal("ダイ/サン/ニチカン");
+        // Only readings are changed
+        expect(tokenizer.tokenize("2日")[1]).to.include({ word_id: tokenizer.decoder.findWords("日")[0].word_id,
+            word_type: "KNOWN", surface_form: "日", normalized_form: "日" });
+    });
+
+    it("does not change readings of 日 which is not after a number", () => {
+        expect(readings(tokenizer.tokenize("日曜"))).to.deep.equal(["ニチ", "ヨウ"]);
+        expect(readings(tokenizer.tokenize("2人日"))).to.deep.equal(["2", "ニン", "ニチ"]);
+        expect(readings(tokenizer.tokenize("2 日"))[2]).to.equal("ニチ");
+        expect(readings(tokenizer.tokenize("2人"))).to.deep.equal(["2", "ニン"]);
     });
 
     it("does not find words which are only referred to by other words", () => {
@@ -220,6 +254,13 @@ describe("SudachiTokenizer", function () {
         tokenizer.tokenize("行".repeat(100000));
         expect(tokenizer.decoder.node_info.length).to.be.at.most(1 << 18);
         expect(tokenizer.input.codes.length).to.be.at.most(1 << 18);
+    });
+
+    it("joins katakana words after the lattice of a very long sentence is released", () => {
+        const text = "ネジ1".repeat(15000);
+        const tokens = tokenizer.tokenize(text);
+        expect(tokens).to.have.length(30000);
+        expect(surfaces(tokens).join("") === text).to.equal(true);
     });
 
     it("loads a gzipped dictionary", async () => {
