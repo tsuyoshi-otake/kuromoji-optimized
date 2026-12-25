@@ -1,4 +1,5 @@
-## Unreleased
+<a name="1.2.0"></a>
+## [1.2.0](https://github.com/tsuyoshi-otake/kuromoji-optimized/compare/v1.1.0...v1.2.0) (2026-12-25)
 
 Tokens with the default dictionary are not changed.
 

@@ -50,3 +50,9 @@
 - Learning: "the same as the reference in 14,000 sentences" did not cover オススメ. Text of another kind (web, news) found it at once.
 - Learning: read confusions in both directions before naming the error. The first report said only that カ was read as ニチ.
 - Not done: joining words in a sentence of 300,000 characters without a newline or 。 takes 22 seconds (splice for each word).
+
+## 2026-12-25 Release 1.2.0
+
+- SudachiDict support, its compaction and the fixes above. Minor version, since the default output is not changed.
+- There is neither CI nor npm publishing in this repository. A release is a tag and a GitHub release, and tests run only locally.
+  Run them with SUDACHI_DIC, otherwise the comparison with SudachiPy is skipped.

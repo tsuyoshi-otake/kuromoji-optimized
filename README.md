@@ -42,7 +42,7 @@ Measured on Intel Xeon 2.1 GHz. Run `npm run benchmark` to try it on your machin
 This package is not on npm. `npm install kuromoji` installs the original.
 
 ```bash
-npm install github:tsuyoshi-otake/kuromoji-optimized#v1.1.0
+npm install github:tsuyoshi-otake/kuromoji-optimized#v1.2.0
 ```
 
 Node.js 12 or later is required.
